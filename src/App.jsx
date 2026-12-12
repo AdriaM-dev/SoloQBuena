@@ -303,7 +303,7 @@ export default function App() {
       const champCounts = new Map();
 
       pMatches.forEach((m, mIdx) => {
-        const delta = Number(m.lp_delta) || 0;
+        const delta = Number(m.lp_delta ?? m.lp_change) || 0;
         runningLp = Math.max(0, runningLp + delta);
         if (m.result === 'WIN' || m.win === true) wins += 1;
         totalKills += Number(m.kills) || 0;
@@ -412,6 +412,7 @@ export default function App() {
       .map((m) => {
         const cleanRole = normalizeRole(m.role);
         const isWin = m.result === 'WIN';
+        const lpDelta = isWin ? 20 : -18;
         return {
           player_id: playerRow.id,
           riot_match_id: m.riot_match_id,
@@ -419,7 +420,8 @@ export default function App() {
           role: cleanRole,
           win: isWin,
           result: isWin ? 'WIN' : 'LOSS',
-          lp_delta: isWin ? 20 : -18,
+          lp_delta: lpDelta,
+          lp_change: lpDelta,
           kills: Number(m.kills) || 0,
           deaths: Number(m.deaths) || 0,
           assists: Number(m.assists) || 0,
@@ -563,6 +565,7 @@ export default function App() {
         win: isWin,
         result: isWin ? 'WIN' : 'LOSS',
         lp_delta: signedDelta,
+        lp_change: signedDelta,
         kills: Number(matchForm.kills) || 0,
         deaths: Number(matchForm.deaths) || 0,
         assists: Number(matchForm.assists) || 0,
@@ -1271,7 +1274,7 @@ export default function App() {
                 <div className="divide-y divide-slate-800/70">
                   {filteredMatches.map((m) => {
                     const isWin = m.result === 'WIN' || m.win === true;
-                    const delta = Number(m.lp_delta) || 0;
+                    const delta = Number(m.lp_delta ?? m.lp_change) || 0;
                     return (
                       <div
                         key={m.id}
