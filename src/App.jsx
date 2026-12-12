@@ -27,6 +27,8 @@ import {
   Shield,
   Target,
   Star,
+  UserCheck,
+  Zap,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
@@ -118,6 +120,7 @@ const DEFAULT_DDRAGON_VERSION = '16.24.1';
 const FALLBACK_CHAMPION_IMG = `https://ddragon.leagueoflegends.com/cdn/${DEFAULT_DDRAGON_VERSION}/img/champion/Ahri.png`;
 
 const ACTIVE_TOURNAMENT_STORAGE_KEY = 'soloq_challenge_active_tournament_v4';
+const ACTIVE_PLAYER_STORAGE_KEY = 'soloq_challenge_active_player_v1';
 const PLAYER_ICONS_MAP_KEY = 'soloq_challenge_player_icons_v4';
 
 function generateTournamentCode() {
@@ -278,6 +281,13 @@ export default function App() {
       return null;
     }
   });
+  const [currentUserPlayerId, setCurrentUserPlayerId] = useState(() => {
+    try {
+      return localStorage.getItem(ACTIVE_PLAYER_STORAGE_KEY) || null;
+    } catch {
+      return null;
+    }
+  });
   const [playerIconsMap, setPlayerIconsMap] = useState(() =>
     readJsonStorage(PLAYER_ICONS_MAP_KEY, {})
   );
@@ -301,6 +311,7 @@ export default function App() {
   });
 
   const [showAddPlayer, setShowAddPlayer] = useState(false);
+  const [showIdentifyModal, setShowIdentifyModal] = useState(false);
   const [selectedPlayerId, setSelectedPlayerId] = useState(null);
   const [filterPlayerId, setFilterPlayerId] = useState('all');
 
@@ -323,6 +334,18 @@ export default function App() {
       // Ignorar
     }
   }, [activeTournamentId]);
+
+  useEffect(() => {
+    try {
+      if (currentUserPlayerId) {
+        localStorage.setItem(ACTIVE_PLAYER_STORAGE_KEY, currentUserPlayerId);
+      } else {
+        localStorage.removeItem(ACTIVE_PLAYER_STORAGE_KEY);
+      }
+    } catch {
+      // Ignorar
+    }
+  }, [currentUserPlayerId]);
 
   useEffect(() => {
     writeJsonStorage(PLAYER_ICONS_MAP_KEY, playerIconsMap);
@@ -406,6 +429,11 @@ export default function App() {
         return loadedTournaments.some((t) => t.id === prevId) ? prevId : null;
       });
 
+      setCurrentUserPlayerId((prevId) => {
+        if (!prevId) return null;
+        return loadedPlayers.some((p) => p.id === prevId) ? prevId : null;
+      });
+
       setPlayerIconsMap((prev) => {
         const next = { ...prev };
         for (const p of loadedPlayers) {
@@ -466,6 +494,7 @@ export default function App() {
         subtitle:
           tournamentForm.subtitle.trim() || 'Torneo privado protegido por clave',
         code,
+        started_at: new Date().toISOString(),
       };
 
       const { data: created, error } = await supabase
@@ -523,7 +552,10 @@ export default function App() {
       setJoinCodeInput('');
       setLobbyMode('choose');
       setHoveredPoint(null);
-      showNotice('success', `Has entrado a "${found.name}".`);
+      showNotice(
+        'success',
+        `Has entrado a "${found.name}". Identifícate para marcar quién eres.`
+      );
       await loadData(true);
     } catch (err) {
       showNotice('error', err.message || 'Error verificando la clave del torneo.');
@@ -537,6 +569,19 @@ export default function App() {
     setSelectedPlayerId(null);
     setHoveredPoint(null);
     setLobbyMode('choose');
+  };
+
+  const handleSelectIdentity = (player) => {
+    if (!player) {
+      setCurrentUserPlayerId(null);
+      showNotice('success', 'Has quitado tu identidad seleccionada.');
+      setShowIdentifyModal(false);
+      return;
+    }
+    setCurrentUserPlayerId(player.id);
+    setFilterPlayerId(player.id);
+    setShowIdentifyModal(false);
+    showNotice('success', `Identificado como ${player.name}#${player.tag}.`);
   };
 
   const assignPlayerToTournament = async (playerId, tournamentId) => {
@@ -574,9 +619,19 @@ export default function App() {
     [tournamentPlayers]
   );
 
+  const tournamentStartMs = useMemo(() => {
+    if (!activeTournament?.started_at) return 0;
+    const ts = new Date(activeTournament.started_at).getTime();
+    return Number.isFinite(ts) ? ts : 0;
+  }, [activeTournament]);
+
   const tournamentMatches = useMemo(() => {
-    return matches.filter((m) => tournamentPlayerIds.has(m.player_id));
-  }, [matches, tournamentPlayerIds]);
+    return matches.filter((m) => {
+      if (!tournamentPlayerIds.has(m.player_id)) return false;
+      if (!tournamentStartMs || !m.created_at) return true;
+      return new Date(m.created_at).getTime() >= tournamentStartMs;
+    });
+  }, [matches, tournamentPlayerIds, tournamentStartMs]);
 
   useEffect(() => {
     setFilterPlayerId('all');
@@ -600,9 +655,9 @@ export default function App() {
     }
 
     const computed = tournamentPlayers.map((p, idx) => {
-      const pMatches = (matchesByPlayer.get(p.id) || []).slice().sort(
-        (a, b) => new Date(a.created_at) - new Date(b.created_at)
-      );
+      const pMatches = (matchesByPlayer.get(p.id) || [])
+        .slice()
+        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
 
       const detectedTier = p.initial_tier || 'UNRANKED';
       const baseTotalLp = toTotalLp(
@@ -642,7 +697,7 @@ export default function App() {
       const champCounts = new Map();
       const champWins = new Map();
 
-      pMatches.forEach((m, mIdx) => {
+      const numberedMatches = pMatches.map((m, mIdx) => {
         const delta = Number(m.lp_delta ?? m.lp_change) || 0;
         runningLp = Math.max(0, runningLp + delta);
         const isWin = m.result === 'WIN' || m.win === true;
@@ -673,6 +728,14 @@ export default function App() {
           iconId,
           createdAt: m.created_at,
         });
+
+        return {
+          ...m,
+          gameNumber: mIdx + 1,
+          lpAfter: runningLp,
+          delta,
+          isWin,
+        };
       });
 
       const games = pMatches.length;
@@ -743,7 +806,7 @@ export default function App() {
         currentTier: getTierFromTotalLp(runningLp, detectedTier),
         historyPoints,
         orderedMatches: pMatches,
-        recentMatches: pMatches.slice().reverse(),
+        recentMatches: numberedMatches.slice().reverse(),
       };
     });
 
@@ -752,6 +815,14 @@ export default function App() {
       return b.lpGained - a.lpGained;
     });
   }, [tournamentPlayers, tournamentMatches, playerIconsMap]);
+
+  const currentUserPlayer = useMemo(
+    () =>
+      enrichedPlayers.find((p) => p.id === currentUserPlayerId) ||
+      players.find((p) => p.id === currentUserPlayerId) ||
+      null,
+    [enrichedPlayers, players, currentUserPlayerId]
+  );
 
   const duoStatsList = useMemo(() => {
     if (enrichedPlayers.length < 2) return [];
@@ -1235,6 +1306,8 @@ export default function App() {
 
       if (pError) throw pError;
 
+      setCurrentUserPlayerId(createdPlayer.id);
+      setFilterPlayerId(createdPlayer.id);
       if (riotData.profileIconId !== null && riotData.profileIconId !== undefined) {
         savePlayerIcon(createdPlayer.id, riotData.profileIconId);
       }
@@ -1245,7 +1318,7 @@ export default function App() {
       setShowAddPlayer(false);
       showNotice(
         'success',
-        `Verificado ${createdPlayer.name}#${createdPlayer.tag} en ${activeTournament.name} (${addedCount} partidas).`
+        `Verificado ${createdPlayer.name}#${createdPlayer.tag} como tu perfil en ${activeTournament.name} (${addedCount} partidas).`
       );
       await loadData(true);
     } catch (err) {
@@ -1764,7 +1837,25 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowIdentifyModal(true)}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-semibold transition ${
+                currentUserPlayer
+                  ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                  : 'border-cyan-400/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+              }`}
+              title="Seleccionar quién eres en este torneo"
+            >
+              <UserCheck className="w-4 h-4 shrink-0" />
+              <span>
+                {currentUserPlayer
+                  ? `Soy: ${currentUserPlayer.name}`
+                  : '¿Quién eres?'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => loadData(true)}
@@ -2064,7 +2155,7 @@ export default function App() {
                   </h2>
                 </div>
                 <span className="text-xs text-slate-400">
-                  Pulsa una fila para ver ficha completa
+                  Pulsa una fila para ver su historial y ficha
                 </span>
               </div>
 
@@ -2087,77 +2178,85 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70">
-                      {enrichedPlayers.map((p) => (
-                        <tr
-                          key={p.id}
-                          onClick={() => setSelectedPlayerId(p.id)}
-                          className="hover:bg-slate-900/70 cursor-pointer transition"
-                        >
-                          <td className="py-3 px-4 font-semibold text-[#F5EEDB] whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2.5">
-                              <img
-                                src={getProfileIconUrl(p.iconId, ddragonVersion)}
-                                alt={p.name}
-                                className="w-8 h-8 rounded-full border border-slate-700 object-cover shrink-0 bg-slate-900"
-                              />
-                              <span>
-                                {p.name} #{p.tag}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <span
-                              style={{ color: TIER_COLORS[p.currentTier] || '#F59E0B' }}
-                              className="font-semibold"
-                            >
-                              {p.rankLabel}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap text-slate-200">
-                            {p.wins}W - {p.losses}L ({p.winrate}%)
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap text-slate-200">
-                            {p.avgKda}
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap text-slate-300">
-                            {p.avgCs}
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <img
-                              src={getChampionIconUrl(
-                                p.mostPlayedChamp,
-                                ddragonVersion
-                              )}
-                              alt={p.mostPlayedChamp}
-                              onError={(e) => {
-                                e.currentTarget.src = FALLBACK_CHAMPION_IMG;
-                              }}
-                              title={p.mostPlayedChamp}
-                              className="w-8 h-8 rounded-lg border border-slate-700/80 object-cover bg-slate-900"
-                            />
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <div className="flex items-center gap-1">
-                              {p.lastFive.length === 0 ? (
-                                <span className="text-slate-500">—</span>
-                              ) : (
-                                p.lastFive.map((res, rIdx) => (
-                                  <span
-                                    key={rIdx}
-                                    className={`w-5 h-5 rounded text-[11px] font-bold flex items-center justify-center ${
-                                      res === 'WIN'
-                                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                                        : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
-                                    }`}
-                                  >
-                                    {res === 'WIN' ? 'V' : 'D'}
+                      {enrichedPlayers.map((p) => {
+                        const isMe = p.id === currentUserPlayerId;
+                        return (
+                          <tr
+                            key={p.id}
+                            onClick={() => setSelectedPlayerId(p.id)}
+                            className="hover:bg-slate-900/70 cursor-pointer transition"
+                          >
+                            <td className="py-3 px-4 font-semibold text-[#F5EEDB] whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2.5">
+                                <img
+                                  src={getProfileIconUrl(p.iconId, ddragonVersion)}
+                                  alt={p.name}
+                                  className="w-8 h-8 rounded-full border border-slate-700 object-cover shrink-0 bg-slate-900"
+                                />
+                                <span>
+                                  {p.name} #{p.tag}
+                                </span>
+                                {isMe && (
+                                  <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                                    TÚ
                                   </span>
-                                ))
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span
+                                style={{ color: TIER_COLORS[p.currentTier] || '#F59E0B' }}
+                                className="font-semibold"
+                              >
+                                {p.rankLabel}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap text-slate-200">
+                              {p.wins}W - {p.losses}L ({p.winrate}%)
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap text-slate-200">
+                              {p.avgKda}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap text-slate-300">
+                              {p.avgCs}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <img
+                                src={getChampionIconUrl(
+                                  p.mostPlayedChamp,
+                                  ddragonVersion
+                                )}
+                                alt={p.mostPlayedChamp}
+                                onError={(e) => {
+                                  e.currentTarget.src = FALLBACK_CHAMPION_IMG;
+                                }}
+                                title={p.mostPlayedChamp}
+                                className="w-8 h-8 rounded-lg border border-slate-700/80 object-cover bg-slate-900"
+                              />
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="flex items-center gap-1">
+                                {p.lastFive.length === 0 ? (
+                                  <span className="text-slate-500">—</span>
+                                ) : (
+                                  p.lastFive.map((res, rIdx) => (
+                                    <span
+                                      key={rIdx}
+                                      className={`w-5 h-5 rounded text-[11px] font-bold flex items-center justify-center ${
+                                        res === 'WIN'
+                                          ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                                          : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                                      }`}
+                                    >
+                                      {res === 'WIN' ? 'V' : 'D'}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -2232,7 +2331,7 @@ export default function App() {
                     </h2>
                   </div>
                   <span className="text-xs text-slate-400">
-                    Pulsa un jugador para ver su detalle
+                    Pulsa un jugador para ver su historial y detalle
                   </span>
                 </div>
 
@@ -2255,11 +2354,14 @@ export default function App() {
                   <div className="divide-y divide-slate-800/70">
                     {enrichedPlayers.map((p, index) => {
                       const tierColor = TIER_COLORS[p.currentTier] || '#F59E0B';
+                      const isMe = p.id === currentUserPlayerId;
                       return (
                         <div
                           key={p.id}
                           onClick={() => setSelectedPlayerId(p.id)}
-                          className="px-5 py-3.5 hover:bg-slate-900/70 cursor-pointer transition flex items-center justify-between gap-3"
+                          className={`px-5 py-3.5 hover:bg-slate-900/70 cursor-pointer transition flex items-center justify-between gap-3 ${
+                            isMe ? 'bg-emerald-500/[0.04]' : ''
+                          }`}
                         >
                           <div className="flex items-center gap-3 min-w-0">
                             <div
@@ -2290,6 +2392,11 @@ export default function App() {
                                 <span className="text-xs text-slate-400">
                                   #{p.tag}
                                 </span>
+                                {isMe && (
+                                  <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                                    TÚ
+                                  </span>
+                                )}
                                 <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-medium">
                                   {p.role}
                                 </span>
@@ -2419,18 +2526,39 @@ export default function App() {
                   </h2>
                 </div>
 
-                <select
-                  value={filterPlayerId}
-                  onChange={(e) => setFilterPlayerId(e.target.value)}
-                  className="bg-[#060A12] border border-slate-700 rounded-xl px-3 py-1.5 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-amber-400"
-                >
-                  <option value="all">Todos los jugadores</option>
-                  {tournamentPlayers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} #{p.tag}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {currentUserPlayer && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFilterPlayerId((prev) =>
+                          prev === currentUserPlayer.id ? 'all' : currentUserPlayer.id
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                        filterPlayerId === currentUserPlayer.id
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-[#060A12] border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Solo mis partidas ({currentUserPlayer.name})
+                    </button>
+                  )}
+
+                  <select
+                    value={filterPlayerId}
+                    onChange={(e) => setFilterPlayerId(e.target.value)}
+                    className="bg-[#060A12] border border-slate-700 rounded-xl px-3 py-1.5 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-amber-400"
+                  >
+                    <option value="all">Todos los jugadores</option>
+                    {tournamentPlayers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} #{p.tag}
+                        {p.id === currentUserPlayerId ? ' (Tú)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               {filteredMatches.length === 0 ? (
@@ -2486,14 +2614,22 @@ export default function App() {
                               />
                             )}
                             <div className="min-w-0">
-                              <div className="text-sm font-semibold text-[#F5EEDB] truncate">
-                                {m.player
-                                  ? `${m.player.name} #${m.player.tag}`
-                                  : 'Jugador'}
+                              <div className="text-sm font-semibold text-[#F5EEDB] truncate flex items-center gap-1.5">
+                                <span>
+                                  {m.player
+                                    ? `${m.player.name} #${m.player.tag}`
+                                    : 'Jugador'}
+                                </span>
+                                {m.player?.id === currentUserPlayerId && (
+                                  <span className="text-[10px] font-black uppercase px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                                    TÚ
+                                  </span>
+                                )}
                               </div>
                               <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
                                 <span>
-                                  KDA {formatKda(m.kills, m.deaths, m.assists)}
+                                  {m.champion || 'Campeón'} · KDA{' '}
+                                  {formatKda(m.kills, m.deaths, m.assists)}
                                 </span>
                                 {m.notes && (
                                   <>
@@ -2524,6 +2660,114 @@ export default function App() {
           </>
         )}
       </main>
+
+      {showIdentifyModal && (
+        <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-cyan-400/35 bg-[#0B1120] p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-5 h-5 text-cyan-300" />
+                <h3 className="text-lg font-bold text-[#F5EEDB]">
+                  ¿Quién eres en {activeTournament.name}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowIdentifyModal(false)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Selecciona tu jugador en este torneo para destacarte como{' '}
+              <strong className="text-emerald-300">TÚ</strong> y filtrar rápido tu
+              historial. Si aún no estás, puedes añadirte con tu cuenta de Riot.
+            </p>
+
+            {enrichedPlayers.length === 0 ? (
+              <div className="rounded-xl border border-slate-800 bg-[#060A12] p-4 text-center space-y-2.5">
+                <p className="text-xs text-slate-400">
+                  Aún no hay jugadores registrados en este torneo.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowIdentifyModal(false);
+                    openAddPlayerModal();
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-400 text-[#050811] text-xs font-bold"
+                >
+                  Añadir y verificar mi cuenta
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {enrichedPlayers.map((p) => {
+                  const isSelected = p.id === currentUserPlayerId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectIdentity(p)}
+                      className={`w-full flex items-center justify-between gap-3 p-3 rounded-xl border text-left transition ${
+                        isSelected
+                          ? 'border-emerald-400/60 bg-emerald-500/15'
+                          : 'border-slate-800 bg-[#060A12] hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={getProfileIconUrl(p.iconId, ddragonVersion)}
+                          alt={p.name}
+                          className="w-9 h-9 rounded-full border border-slate-700 object-cover shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-[#F5EEDB] truncate">
+                            {p.name} #{p.tag}
+                          </div>
+                          <div className="text-xs text-slate-400 truncate">
+                            {p.rankLabel} · {p.games} partidas
+                          </div>
+                        </div>
+                      </div>
+                      {isSelected && (
+                        <span className="text-[11px] font-bold text-emerald-300 shrink-0">
+                          ACTIVO
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowIdentifyModal(false);
+                  openAddPlayerModal();
+                }}
+                className="text-xs font-semibold text-amber-300 hover:underline"
+              >
+                + Añadir mi cuenta nueva
+              </button>
+
+              {currentUserPlayer && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectIdentity(null)}
+                  className="text-xs text-slate-400 hover:text-rose-300"
+                >
+                  Quitar identidad
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {showAddPlayer && (
         <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
@@ -2626,8 +2870,8 @@ export default function App() {
 
       {selectedPlayer && (
         <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0B1120] p-6 space-y-4 max-h-[88vh] overflow-y-auto">
-            <div className="flex justify-between items-center gap-3">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-700 bg-[#0B1120] p-6 space-y-4 max-h-[88vh] overflow-y-auto">
+            <div className="flex justify-between items-start gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <img
                   src={getProfileIconUrl(selectedPlayer.iconId, ddragonVersion)}
@@ -2635,22 +2879,40 @@ export default function App() {
                   className="w-12 h-12 rounded-full border border-amber-400/50 object-cover shrink-0 bg-slate-900"
                 />
                 <div className="min-w-0">
-                  <h3 className="text-lg font-bold text-[#F5EEDB] truncate">
-                    {selectedPlayer.name} #{selectedPlayer.tag}
-                  </h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg font-bold text-[#F5EEDB] truncate">
+                      {selectedPlayer.name} #{selectedPlayer.tag}
+                    </h3>
+                    {selectedPlayer.id === currentUserPlayerId && (
+                      <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                        TÚ
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-400">
                     Rango en Riot: <strong>{selectedPlayer.riotRankLabel}</strong>
                   </p>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setSelectedPlayerId(null)}
-                className="p-1 text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedPlayer.id !== currentUserPlayerId && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectIdentity(selectedPlayer)}
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 text-xs font-semibold transition"
+                  >
+                    Marcar como «Soy yo»
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedPlayerId(null)}
+                  className="p-1 text-slate-400 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#060A12] p-3 rounded-xl border border-slate-800">
@@ -2723,6 +2985,75 @@ export default function App() {
                   <span>{selectedPlayer.mostPlayedChamp}</span>
                 </div>
               </div>
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-slate-800">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-bold text-[#F5EEDB] flex items-center gap-1.5">
+                  <History className="w-4 h-4 text-cyan-300" />
+                  <span>Historial de {selectedPlayer.name}</span>
+                </h4>
+                <span className="text-xs text-slate-400">
+                  {selectedPlayer.recentMatches.length} partidas
+                </span>
+              </div>
+
+              {selectedPlayer.recentMatches.length === 0 ? (
+                <div className="rounded-xl border border-slate-800 bg-[#060A12] p-4 text-center text-xs text-slate-400">
+                  Este jugador aún no tiene partidas sincronizadas desde el inicio del torneo.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {selectedPlayer.recentMatches.map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-[#060A12] px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={getChampionIconUrl(m.champion, ddragonVersion)}
+                          alt={m.champion || 'Campeón'}
+                          onError={(e) => {
+                            e.currentTarget.src = FALLBACK_CHAMPION_IMG;
+                          }}
+                          className="w-9 h-9 rounded-lg border border-slate-700 object-cover shrink-0 bg-slate-900"
+                        />
+                        <span
+                          className={`px-2 py-0.5 rounded font-bold shrink-0 ${
+                            m.isWin
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                          }`}
+                        >
+                          {m.isWin ? 'WIN' : 'LOSS'}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#F5EEDB] truncate">
+                            Game #{m.gameNumber} · {m.champion || 'Campeón'}
+                          </div>
+                          <div className="text-slate-400 truncate">
+                            KDA {formatKda(m.kills, m.deaths, m.assists)}
+                            {m.notes ? ` · ${m.notes}` : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div
+                          className={`font-extrabold ${
+                            m.delta >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {m.delta >= 0 ? `+${m.delta} LP` : `${m.delta} LP`}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {m.lpAfter} pts
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="pt-2 flex justify-end border-t border-slate-800">
