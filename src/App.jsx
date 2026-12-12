@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Trophy,
   Plus,
-  Trash2,
   TrendingUp,
   TrendingDown,
   Users,
@@ -26,6 +25,10 @@ import {
   Lock,
   Copy,
   Check,
+  HeartHandshake,
+  Skull,
+  Swords,
+  Feather,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
@@ -310,9 +313,9 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [ddragonVersion, setDdragonVersion] = useState(DEFAULT_DDRAGON_VERSION);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [hoveredPoint, setHoveredPoint] = useState(null);
 
   const [showAddPlayer, setShowAddPlayer] = useState(false);
-  const [showAddMatch, setShowAddMatch] = useState(false);
   const [showCreateTournament, setShowCreateTournament] = useState(false);
   const [pendingTournamentModal, setPendingTournamentModal] = useState(null);
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -330,17 +333,6 @@ export default function App() {
   const [playerForm, setPlayerForm] = useState({
     name: '',
     tag: '10074',
-  });
-
-  const [matchForm, setMatchForm] = useState({
-    player_id: '',
-    champion: '',
-    result: 'WIN',
-    lp_delta: 22,
-    kills: 8,
-    deaths: 3,
-    assists: 7,
-    notes: '',
   });
 
   useEffect(() => {
@@ -411,6 +403,7 @@ export default function App() {
       !tourney.code || unlockedTournamentIds.includes(tourney.id);
     if (isUnlocked) {
       setActiveTournamentId(tourney.id);
+      setHoveredPoint(null);
       return;
     }
     setJoinCodeInput('');
@@ -434,6 +427,7 @@ export default function App() {
         : [...prev, pendingTournamentModal.id]
     );
     setActiveTournamentId(pendingTournamentModal.id);
+    setHoveredPoint(null);
     showNotice(
       'success',
       `Acceso concedido a "${pendingTournamentModal.name}".`
@@ -545,21 +539,9 @@ export default function App() {
   }, [matches, tournamentPlayerIds]);
 
   useEffect(() => {
-    if (tournamentPlayers.length > 0) {
-      setMatchForm((prev) => {
-        const existsInTournament = tournamentPlayers.some(
-          (p) => p.id === prev.player_id
-        );
-        return {
-          ...prev,
-          player_id: existsInTournament ? prev.player_id : tournamentPlayers[0].id,
-        };
-      });
-    } else {
-      setMatchForm((prev) => ({ ...prev, player_id: '' }));
-    }
     setFilterPlayerId('all');
-  }, [activeTournament.id, tournamentPlayers]);
+    setHoveredPoint(null);
+  }, [activeTournament.id]);
 
   const handleCreateTournament = (e) => {
     e.preventDefault();
@@ -627,7 +609,19 @@ export default function App() {
 
       let runningLp = baseTotalLp;
       const historyPoints = [
-        { label: 'Inicio', lp: runningLp, delta: 0, result: null },
+        {
+          label: 'Inicio',
+          gameNumber: 0,
+          lp: runningLp,
+          delta: 0,
+          result: null,
+          champion: p.main_champ || 'Ahri',
+          kda: null,
+          playerName: p.name,
+          playerTag: p.tag,
+          playerId: p.id,
+          iconId: null,
+        },
       ];
 
       let wins = 0;
@@ -637,6 +631,14 @@ export default function App() {
       let totalCs = 0;
       const champCounts = new Map();
       const champWins = new Map();
+
+      const iconId =
+        playerIconsMap[p.id] ??
+        p.profile_icon_id ??
+        p.profileIconId ??
+        VERIFICATION_ICONS[idx % VERIFICATION_ICONS.length];
+
+      historyPoints[0].iconId = iconId;
 
       pMatches.forEach((m, mIdx) => {
         const delta = Number(m.lp_delta ?? m.lp_change) || 0;
@@ -656,11 +658,18 @@ export default function App() {
         }
 
         historyPoints.push({
-          label: `P${mIdx + 1}`,
+          label: `Game #${mIdx + 1}`,
+          gameNumber: mIdx + 1,
           lp: runningLp,
           delta,
           result: isWin ? 'WIN' : 'LOSS',
-          champion: m.champion,
+          champion: m.champion || 'Ahri',
+          kda: formatKda(m.kills, m.deaths, m.assists),
+          playerName: p.name,
+          playerTag: p.tag,
+          playerId: p.id,
+          iconId,
+          createdAt: m.created_at,
         });
       });
 
@@ -703,12 +712,6 @@ export default function App() {
         .slice(-5)
         .map((m) => m.result || (m.win ? 'WIN' : 'LOSS'));
 
-      const iconId =
-        playerIconsMap[p.id] ??
-        p.profile_icon_id ??
-        p.profileIconId ??
-        VERIFICATION_ICONS[idx % VERIFICATION_ICONS.length];
-
       return {
         ...p,
         iconId,
@@ -737,6 +740,7 @@ export default function App() {
         riotRankLabel: formatRank(baseTotalLp, detectedTier),
         currentTier: getTierFromTotalLp(runningLp, detectedTier),
         historyPoints,
+        orderedMatches: pMatches,
         recentMatches: pMatches.slice().reverse(),
       };
     });
@@ -746,6 +750,51 @@ export default function App() {
       return b.lpGained - a.lpGained;
     });
   }, [tournamentPlayers, tournamentMatches, playerIconsMap]);
+
+  const duoStatsList = useMemo(() => {
+    if (enrichedPlayers.length < 2) return [];
+    const pairs = [];
+    const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+
+    for (let i = 0; i < enrichedPlayers.length; i += 1) {
+      for (let j = i + 1; j < enrichedPlayers.length; j += 1) {
+        const pA = enrichedPlayers[i];
+        const pB = enrichedPlayers[j];
+        let sharedGames = 0;
+        let sharedWins = 0;
+
+        for (const mA of pA.orderedMatches) {
+          const tA = new Date(mA.created_at).getTime();
+          const winA = mA.result === 'WIN' || mA.win === true;
+
+          const matchedB = pB.orderedMatches.find((mB) => {
+            const tB = new Date(mB.created_at).getTime();
+            const winB = mB.result === 'WIN' || mB.win === true;
+            return Math.abs(tA - tB) <= TWO_HOURS_MS && winA === winB;
+          });
+
+          if (matchedB) {
+            sharedGames += 1;
+            if (winA) sharedWins += 1;
+          }
+        }
+
+        if (sharedGames > 0) {
+          const wr = Math.round((sharedWins / sharedGames) * 100);
+          pairs.push({
+            playerA: pA,
+            playerB: pB,
+            games: sharedGames,
+            wins: sharedWins,
+            losses: sharedGames - sharedWins,
+            winrate: wr,
+          });
+        }
+      }
+    }
+
+    return pairs;
+  }, [enrichedPlayers]);
 
   const generalStats = useMemo(() => {
     const totalGames = tournamentMatches.length;
@@ -805,6 +854,52 @@ export default function App() {
     const withGames = enrichedPlayers.filter((p) => p.games > 0);
     const list = [];
 
+    const bestFriends = [...duoStatsList]
+      .sort((a, b) => b.winrate - a.winrate || b.wins - a.wins)
+      .slice(0, 2);
+
+    if (bestFriends.length > 0) {
+      list.push({
+        id: 'best-friends',
+        title: 'Mejores amigos',
+        description: 'Parejas con mejor winrate jugando juntos.',
+        winners: bestFriends.map((pair) => ({
+          player: pair.playerA,
+          partner: pair.playerB,
+          champion: pair.playerA.mostPlayedChamp,
+          metric: `${pair.winrate}% WR juntos`,
+          detail: `${pair.wins}V - ${pair.losses}D en ${pair.games} ${
+            pair.games === 1 ? 'partida' : 'partidas'
+          }`,
+        })),
+        accent: '#EC4899',
+        Icon: HeartHandshake,
+      });
+    }
+
+    const worstEnemies = [...duoStatsList]
+      .sort((a, b) => a.winrate - b.winrate || b.losses - a.losses)
+      .slice(0, 2);
+
+    if (worstEnemies.length > 0) {
+      list.push({
+        id: 'worst-enemies',
+        title: 'Maldición del dúo',
+        description: 'Parejas con peor winrate compartido.',
+        winners: worstEnemies.map((pair) => ({
+          player: pair.playerA,
+          partner: pair.playerB,
+          champion: pair.playerB.mostPlayedChamp,
+          metric: `${pair.winrate}% WR juntos`,
+          detail: `${pair.wins}V - ${pair.losses}D en ${pair.games} ${
+            pair.games === 1 ? 'partida' : 'partidas'
+          }`,
+        })),
+        accent: '#EF4444',
+        Icon: Skull,
+      });
+    }
+
     const bestClimb = [...enrichedPlayers].sort((a, b) => b.lpGained - a.lpGained)[0];
     if (bestClimb) {
       list.push({
@@ -862,7 +957,9 @@ export default function App() {
         winners: nonstopWinners.map((p) => ({
           player: p,
           champion: p.mostPlayedChamp,
-          metric: `${p.maxWinStreak} ${p.maxWinStreak === 1 ? 'victoria seguida' : 'victorias seguidas'}`,
+          metric: `${p.maxWinStreak} ${
+            p.maxWinStreak === 1 ? 'victoria seguida' : 'victorias seguidas'
+          }`,
           detail: `${p.winrate}% WR total`,
         })),
         accent: '#0AC8B9',
@@ -932,6 +1029,46 @@ export default function App() {
       });
     }
 
+    const otpWinners = [...withGames]
+      .filter((p) => p.distinctChampionsCount === 1)
+      .slice(0, 2);
+
+    if (otpWinners.length > 0) {
+      list.push({
+        id: 'otp',
+        title: 'One Trick Pony',
+        description: 'Ha jugado todas sus partidas con un único campeón.',
+        winners: otpWinners.map((p) => ({
+          player: p,
+          champion: p.mostPlayedChamp,
+          metric: `100% con ${p.mostPlayedChamp}`,
+          detail: `${p.games} ${p.games === 1 ? 'partida' : 'partidas'}`,
+        })),
+        accent: '#E879F9',
+        Icon: Swords,
+      });
+    }
+
+    const glassCannonWinners = [...withGames]
+      .sort((a, b) => b.totalKills - a.totalKills)
+      .slice(0, 2);
+
+    if (glassCannonWinners.length > 0) {
+      list.push({
+        id: 'glass-cannon',
+        title: 'Caza-cabezas',
+        description: 'Más asesinatos totales acumulados.',
+        winners: glassCannonWinners.map((p) => ({
+          player: p,
+          champion: p.mostPlayedChamp,
+          metric: `${p.totalKills} kills`,
+          detail: `${p.games} ${p.games === 1 ? 'partida' : 'partidas'}`,
+        })),
+        accent: '#FB923C',
+        Icon: Feather,
+      });
+    }
+
     const lossStreakWinners = [...enrichedPlayers]
       .filter((p) => p.maxLossStreak >= 2)
       .sort((a, b) => b.maxLossStreak - a.maxLossStreak)
@@ -954,7 +1091,7 @@ export default function App() {
     }
 
     return list;
-  }, [enrichedPlayers]);
+  }, [enrichedPlayers, duoStatsList]);
 
   const selectedPlayer = useMemo(
     () => enrichedPlayers.find((p) => p.id === selectedPlayerId) || null,
@@ -1104,7 +1241,6 @@ export default function App() {
 
       setPlayerForm({ name: '', tag: '10074' });
       setShowAddPlayer(false);
-      setMatchForm((prev) => ({ ...prev, player_id: createdPlayer.id }));
       showNotice(
         'success',
         `Verificado ${createdPlayer.name}#${createdPlayer.tag} en ${activeTournament.name} (${addedCount} partidas).`
@@ -1137,75 +1273,6 @@ export default function App() {
     } finally {
       setSyncingPlayerId(null);
     }
-  };
-
-  const handleCreateMatch = async (e) => {
-    e.preventDefault();
-    if (!supabase) return;
-    if (!matchForm.player_id) {
-      showNotice('error', 'Selecciona un jugador.');
-      return;
-    }
-
-    const isWin = matchForm.result === 'WIN';
-    const rawDelta = Math.abs(Number(matchForm.lp_delta) || 0);
-    const signedDelta = isWin ? rawDelta : -rawDelta;
-    const selectedP = tournamentPlayers.find((p) => p.id === matchForm.player_id);
-    const fallbackRole = normalizeRole(selectedP?.role);
-
-    const { error } = await supabase.from('matches').insert([
-      {
-        player_id: matchForm.player_id,
-        champion: matchForm.champion.trim() || 'Ahri',
-        role: fallbackRole,
-        win: isWin,
-        result: isWin ? 'WIN' : 'LOSS',
-        lp_delta: signedDelta,
-        lp_change: signedDelta,
-        kills: Number(matchForm.kills) || 0,
-        deaths: Number(matchForm.deaths) || 0,
-        assists: Number(matchForm.assists) || 0,
-        notes: matchForm.notes.trim(),
-      },
-    ]);
-
-    if (error) {
-      showNotice('error', error.message);
-      return;
-    }
-
-    setMatchForm((prev) => ({
-      ...prev,
-      champion: '',
-      notes: '',
-    }));
-    setShowAddMatch(false);
-    showNotice('success', 'Partida registrada y leaderboard actualizado.');
-    loadData(true);
-  };
-
-  const handleDeleteMatch = async (matchId) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('matches').delete().eq('id', matchId);
-    if (error) {
-      showNotice('error', error.message);
-      return;
-    }
-    showNotice('success', 'Partida eliminada.');
-    loadData(true);
-  };
-
-  const handleDeletePlayer = async (playerId) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('players').delete().eq('id', playerId);
-    if (error) {
-      showNotice('error', error.message);
-      return;
-    }
-    if (selectedPlayerId === playerId) setSelectedPlayerId(null);
-    if (filterPlayerId === playerId) setFilterPlayerId('all');
-    showNotice('success', 'Jugador eliminado.');
-    loadData(true);
   };
 
   const allTimelineSeries = useMemo(() => {
@@ -1242,6 +1309,165 @@ export default function App() {
     const norm = (lpVal - timelineBounds.min) / span;
     const y = padTop + (1 - Math.min(1, Math.max(0, norm))) * plotH;
     return { x, y };
+  };
+
+  const renderInteractiveChart = (seriesList, width = 760, height = 250, chartKey = 'main') => {
+    const activeHover =
+      hoveredPoint && hoveredPoint.chartKey === chartKey ? hoveredPoint : null;
+
+    return (
+      <div className="relative">
+        <div className="w-full overflow-x-auto">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className="w-full min-w-[520px] h-[240px] select-none"
+          >
+            {[0, 0.5, 1].map((ratio, idx) => {
+              const y = 20 + (1 - ratio) * (height - 52);
+              const val = Math.round(
+                timelineBounds.min +
+                  ratio * (timelineBounds.max - timelineBounds.min)
+              );
+              return (
+                <g key={idx}>
+                  <line
+                    x1="52"
+                    y1={y}
+                    x2={width - 20}
+                    y2={y}
+                    stroke="#1E293B"
+                    strokeDasharray="4 4"
+                  />
+                  <text
+                    x="46"
+                    y={y + 4}
+                    textAnchor="end"
+                    className="fill-slate-500 text-[10px]"
+                  >
+                    {val}
+                  </text>
+                </g>
+              );
+            })}
+
+            {seriesList.map((player) => {
+              const points = player.historyPoints.map((pt, sIdx) => ({
+                ...pt,
+                sIdx,
+                ...getTimelineCoords(sIdx, pt.lp, width, height),
+              }));
+              const pathD = points
+                .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
+                .join(' ');
+
+              return (
+                <g key={player.id}>
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke={player.seriesColor}
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {points.map((pt, i) => {
+                    const isSelected =
+                      activeHover &&
+                      activeHover.playerId === player.id &&
+                      activeHover.sIdx === i;
+
+                    return (
+                      <g
+                        key={i}
+                        className="cursor-pointer"
+                        onMouseEnter={() =>
+                          setHoveredPoint({
+                            ...pt,
+                            chartKey,
+                            color: player.seriesColor,
+                          })
+                        }
+                        onClick={() =>
+                          setHoveredPoint({
+                            ...pt,
+                            chartKey,
+                            color: player.seriesColor,
+                          })
+                        }
+                      >
+                        <circle
+                          cx={pt.x}
+                          cy={pt.y}
+                          r="11"
+                          fill="transparent"
+                        />
+                        <circle
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={isSelected ? '6' : '4'}
+                          fill={player.seriesColor}
+                          stroke="#0B1120"
+                          strokeWidth="1.5"
+                        />
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+
+        {activeHover && (
+          <div className="mt-2 rounded-xl border border-amber-400/35 bg-[#060A12]/95 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={getChampionIconUrl(activeHover.champion, ddragonVersion)}
+                alt={activeHover.champion}
+                onError={(e) => {
+                  e.currentTarget.src = FALLBACK_CHAMPION_IMG;
+                }}
+                className="w-8 h-8 rounded-lg border border-slate-700 object-cover shrink-0 bg-slate-900"
+              />
+              <div className="min-w-0">
+                <div className="font-bold text-[#F5EEDB] truncate">
+                  {activeHover.playerName} #{activeHover.playerTag} ·{' '}
+                  <span style={{ color: activeHover.color }}>
+                    {activeHover.label}
+                  </span>
+                </div>
+                <div className="text-slate-400 truncate">
+                  {activeHover.gameNumber === 0
+                    ? 'Puntuación inicial sincronizada'
+                    : `${activeHover.champion} · ${
+                        activeHover.result === 'WIN' ? 'Victoria' : 'Derrota'
+                      }${activeHover.kda ? ` · KDA ${activeHover.kda}` : ''}`}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              {activeHover.gameNumber > 0 && (
+                <span
+                  className={`font-extrabold ${
+                    activeHover.delta >= 0
+                      ? 'text-emerald-400'
+                      : 'text-rose-400'
+                  }`}
+                >
+                  {activeHover.delta >= 0
+                    ? `+${activeHover.delta} LP`
+                    : `${activeHover.delta} LP`}
+                </span>
+              )}
+              <span className="font-black text-cyan-300">
+                {activeHover.lp} pts
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -1347,29 +1573,10 @@ export default function App() {
             <button
               type="button"
               onClick={openAddPlayerModal}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-cyan-400/35 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-300 text-sm font-semibold transition"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:brightness-110 text-[#050811] text-sm font-bold shadow-lg shadow-amber-500/20 transition"
             >
               <Users className="w-4 h-4" />
               <span>Añadir jugador</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (tournamentPlayers.length === 0) {
-                  showNotice(
-                    'error',
-                    `Añade al menos un jugador a "${activeTournament.name}".`
-                  );
-                  openAddPlayerModal();
-                  return;
-                }
-                setShowAddMatch(true);
-              }}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:brightness-110 text-[#050811] text-sm font-bold shadow-lg shadow-amber-500/20 transition"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Registrar partida</span>
             </button>
           </div>
         </div>
@@ -1433,7 +1640,7 @@ export default function App() {
               onClick={() => setShowCreateTournament(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-purple-400/40 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 text-xs font-semibold shrink-0 transition"
             >
-              <KeyRound className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5" />
               <span>Crear torneo</span>
             </button>
           </div>
@@ -1458,7 +1665,7 @@ export default function App() {
                       Stats generales · {activeTournament.name}
                     </h2>
                     <p className="text-xs text-slate-400">
-                      Panorama global de partidas, KDA, farmeo y campeón más pickeado
+                      Panorama global de partidas sincronizadas de Riot
                     </p>
                   </div>
                 </div>
@@ -1540,7 +1747,7 @@ export default function App() {
                       Premios de SoloQ
                     </h2>
                     <p className="text-xs text-slate-400">
-                      Reconocimientos a los mejores y más destacados del torneo
+                      Logros, dúos y estadísticas destacadas del torneo
                     </p>
                   </div>
                 </div>
@@ -1548,7 +1755,7 @@ export default function App() {
 
               {awards.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-400 rounded-xl border border-slate-800/80 bg-[#060A12]/60">
-                  Añade jugadores y registra partidas en {activeTournament.name} para ver los premios.
+                  Añade jugadores y sincroniza partidas en {activeTournament.name} para ver los premios.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1582,22 +1789,36 @@ export default function App() {
                         <div className="space-y-3 pt-3 border-t border-slate-800/80">
                           {winners.map((w, wIdx) => (
                             <div
-                              key={`${w.player.id}-${wIdx}`}
+                              key={`${w.player.id}-${w.partner?.id || wIdx}-${wIdx}`}
                               onClick={() => setSelectedPlayerId(w.player.id)}
                               className="flex items-center justify-between gap-3 rounded-xl p-2 -mx-2 hover:bg-white/[0.03] cursor-pointer transition"
                             >
                               <div className="flex items-center gap-3 min-w-0">
-                                <img
-                                  src={getProfileIconUrl(
-                                    w.player.iconId,
-                                    ddragonVersion
+                                <div className="flex -space-x-2 shrink-0">
+                                  <img
+                                    src={getProfileIconUrl(
+                                      w.player.iconId,
+                                      ddragonVersion
+                                    )}
+                                    alt={w.player.name}
+                                    className="w-10 h-10 rounded-full border border-slate-700 object-cover bg-slate-900"
+                                  />
+                                  {w.partner && (
+                                    <img
+                                      src={getProfileIconUrl(
+                                        w.partner.iconId,
+                                        ddragonVersion
+                                      )}
+                                      alt={w.partner.name}
+                                      className="w-10 h-10 rounded-full border border-slate-700 object-cover bg-slate-900"
+                                    />
                                   )}
-                                  alt={w.player.name}
-                                  className="w-11 h-11 rounded-full border border-slate-700 object-cover shrink-0 bg-slate-900"
-                                />
+                                </div>
                                 <div className="min-w-0">
                                   <div className="font-bold text-sm text-[#F5EEDB] truncate">
-                                    {w.player.name}
+                                    {w.partner
+                                      ? `${w.player.name} & ${w.partner.name}`
+                                      : w.player.name}
                                   </div>
                                   <div
                                     className="text-xs font-extrabold truncate"
@@ -1642,7 +1863,7 @@ export default function App() {
                   </h2>
                 </div>
                 <span className="text-xs text-slate-400">
-                  Evolución de puntuación partida a partida
+                  Pasa el cursor o haz clic en un punto para ver el game, LP y campeón
                 </span>
               </div>
 
@@ -1652,73 +1873,7 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div className="w-full overflow-x-auto">
-                    <svg
-                      viewBox="0 0 760 250"
-                      className="w-full min-w-[540px] h-[250px] select-none"
-                    >
-                      {[0, 0.5, 1].map((ratio, idx) => {
-                        const y = 20 + (1 - ratio) * 198;
-                        const val = Math.round(
-                          timelineBounds.min +
-                            ratio * (timelineBounds.max - timelineBounds.min)
-                        );
-                        return (
-                          <g key={idx}>
-                            <line
-                              x1="52"
-                              y1={y}
-                              x2="740"
-                              y2={y}
-                              stroke="#1E293B"
-                              strokeDasharray="4 4"
-                            />
-                            <text
-                              x="46"
-                              y={y + 4}
-                              textAnchor="end"
-                              className="fill-slate-500 text-[10px]"
-                            >
-                              {val}
-                            </text>
-                          </g>
-                        );
-                      })}
-
-                      {allTimelineSeries.map((player) => {
-                        const points = player.historyPoints.map((pt, sIdx) =>
-                          getTimelineCoords(sIdx, pt.lp, 760, 250)
-                        );
-                        const pathD = points
-                          .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
-                          .join(' ');
-
-                        return (
-                          <g key={player.id}>
-                            <path
-                              d={pathD}
-                              fill="none"
-                              stroke={player.seriesColor}
-                              strokeWidth="2.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                            {points.map((pt, i) => (
-                              <circle
-                                key={i}
-                                cx={pt.x}
-                                cy={pt.y}
-                                r="3.5"
-                                fill={player.seriesColor}
-                                stroke="#0B1120"
-                                strokeWidth="1.5"
-                              />
-                            ))}
-                          </g>
-                        );
-                      })}
-                    </svg>
-                  </div>
+                  {renderInteractiveChart(allTimelineSeries, 760, 250, 'stats-main')}
 
                   <div className="pt-3 border-t border-slate-800/80 flex flex-wrap gap-2.5">
                     {allTimelineSeries.map((player) => (
@@ -2072,76 +2227,15 @@ export default function App() {
 
                   {allTimelineSeries.length === 0 ? (
                     <div className="h-[220px] flex items-center justify-center text-xs text-slate-500">
-                      Añade jugadores y partidas para ver la gráfica.
+                      Añade jugadores y sincroniza partidas para ver la gráfica.
                     </div>
                   ) : (
-                    <div className="w-full overflow-x-auto">
-                      <svg
-                        viewBox="0 0 640 220"
-                        className="w-full h-[220px] select-none"
-                      >
-                        {[0, 0.5, 1].map((ratio, idx) => {
-                          const y = 18 + (1 - ratio) * 172;
-                          const val = Math.round(
-                            timelineBounds.min +
-                              ratio * (timelineBounds.max - timelineBounds.min)
-                          );
-                          return (
-                            <g key={idx}>
-                              <line
-                                x1="48"
-                                y1={y}
-                                x2="622"
-                                y2={y}
-                                stroke="#1E293B"
-                                strokeDasharray="4 4"
-                              />
-                              <text
-                                x="42"
-                                y={y + 4}
-                                textAnchor="end"
-                                className="fill-slate-500 text-[10px]"
-                              >
-                                {val}
-                              </text>
-                            </g>
-                          );
-                        })}
-
-                        {allTimelineSeries.slice(0, 5).map((player) => {
-                          const points = player.historyPoints.map((pt, sIdx) =>
-                            getTimelineCoords(sIdx, pt.lp, 640, 220)
-                          );
-                          const pathD = points
-                            .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
-                            .join(' ');
-
-                          return (
-                            <g key={player.id}>
-                              <path
-                                d={pathD}
-                                fill="none"
-                                stroke={player.seriesColor}
-                                strokeWidth="2.5"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                              {points.map((pt, i) => (
-                                <circle
-                                  key={i}
-                                  cx={pt.x}
-                                  cy={pt.y}
-                                  r="3.5"
-                                  fill={player.seriesColor}
-                                  stroke="#0B1120"
-                                  strokeWidth="1.5"
-                                />
-                              ))}
-                            </g>
-                          );
-                        })}
-                      </svg>
-                    </div>
+                    renderInteractiveChart(
+                      allTimelineSeries.slice(0, 5),
+                      640,
+                      220,
+                      'home-progress'
+                    )
                   )}
                 </div>
 
@@ -2169,7 +2263,7 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <History className="w-5 h-5 text-cyan-300" />
                   <h2 className="font-bold text-base sm:text-lg text-[#F5EEDB]">
-                    Historial de partidas
+                    Historial de partidas (Riot Sync)
                   </h2>
                 </div>
 
@@ -2189,7 +2283,7 @@ export default function App() {
 
               {filteredMatches.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-400">
-                  No hay partidas registradas en este torneo con el filtro actual.
+                  No hay partidas sincronizadas en este torneo con el filtro actual.
                 </div>
               ) : (
                 <div className="divide-y divide-slate-800/70">
@@ -2262,23 +2356,13 @@ export default function App() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-4">
-                          <span
-                            className={`text-sm font-extrabold ${
-                              delta >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {delta >= 0 ? `+${delta} LP` : `${delta} LP`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteMatch(m.id)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                            title="Eliminar partida"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                        <span
+                          className={`text-sm font-extrabold ${
+                            delta >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {delta >= 0 ? `+${delta} LP` : `${delta} LP`}
+                        </span>
                       </div>
                     );
                   })}
@@ -2533,160 +2617,6 @@ export default function App() {
         </div>
       )}
 
-      {showAddMatch && (
-        <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-amber-400/35 bg-[#0B1120] p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#F5EEDB]">Registrar partida</h3>
-              <button
-                type="button"
-                onClick={() => setShowAddMatch(false)}
-                className="p-1 text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateMatch} className="space-y-3.5">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Jugador</label>
-                <select
-                  value={matchForm.player_id}
-                  onChange={(e) =>
-                    setMatchForm({ ...matchForm, player_id: e.target.value })
-                  }
-                  className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white"
-                >
-                  {tournamentPlayers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} #{p.tag}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">
-                    Resultado
-                  </label>
-                  <select
-                    value={matchForm.result}
-                    onChange={(e) =>
-                      setMatchForm({ ...matchForm, result: e.target.value })
-                    }
-                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="WIN">Victoria (+LP)</option>
-                    <option value="LOSS">Derrota (-LP)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">
-                    Cambio de LP
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={matchForm.lp_delta}
-                    onChange={(e) =>
-                      setMatchForm({ ...matchForm, lp_delta: e.target.value })
-                    }
-                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-2">
-                <div className="col-span-4 sm:col-span-1">
-                  <label className="block text-xs text-slate-400 mb-1">
-                    Campeón
-                  </label>
-                  <input
-                    type="text"
-                    value={matchForm.champion}
-                    onChange={(e) =>
-                      setMatchForm({ ...matchForm, champion: e.target.value })
-                    }
-                    placeholder="Ahri"
-                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-2.5 py-2 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">K</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={matchForm.kills}
-                    onChange={(e) =>
-                      setMatchForm({ ...matchForm, kills: e.target.value })
-                    }
-                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-2.5 py-2 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">D</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={matchForm.deaths}
-                    onChange={(e) =>
-                      setMatchForm({ ...matchForm, deaths: e.target.value })
-                    }
-                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-2.5 py-2 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">A</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={matchForm.assists}
-                    onChange={(e) =>
-                      setMatchForm({ ...matchForm, assists: e.target.value })
-                    }
-                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-2.5 py-2 text-sm text-white"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  Nota opcional
-                </label>
-                <input
-                  type="text"
-                  value={matchForm.notes}
-                  onChange={(e) =>
-                    setMatchForm({ ...matchForm, notes: e.target.value })
-                  }
-                  placeholder="Ej. Promo / partida muy ajustada"
-                  className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddMatch(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-700 text-sm text-slate-300 hover:bg-slate-800"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold hover:bg-amber-300"
-                >
-                  Registrar partida
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {selectedPlayer && (
         <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0B1120] p-6 space-y-4 max-h-[88vh] overflow-y-auto">
@@ -2788,15 +2718,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="pt-2 flex items-center justify-between border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => handleDeletePlayer(selectedPlayer.id)}
-                className="inline-flex items-center gap-1.5 text-xs text-rose-400 hover:text-rose-300"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Eliminar jugador
-              </button>
+            <div className="pt-2 flex justify-end border-t border-slate-800">
               <button
                 type="button"
                 onClick={() => setSelectedPlayerId(null)}
