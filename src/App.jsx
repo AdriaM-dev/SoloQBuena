@@ -16,19 +16,16 @@ import {
   Crosshair,
   Wheat,
   Crown,
-  Layers,
-  Star,
-  Zap,
-  Shield,
-  Target,
   KeyRound,
-  Lock,
   Copy,
   Check,
   HeartHandshake,
   Skull,
   Swords,
   Feather,
+  LogOut,
+  Shield,
+  Target,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
@@ -119,21 +116,10 @@ const VERIFICATION_ICONS = [28, 29, 0, 1, 2, 7];
 const DEFAULT_DDRAGON_VERSION = '16.24.1';
 const FALLBACK_CHAMPION_IMG = `https://ddragon.leagueoflegends.com/cdn/${DEFAULT_DDRAGON_VERSION}/img/champion/Ahri.png`;
 
-const TOURNAMENTS_STORAGE_KEY = 'soloq_challenge_tournaments_v2';
-const ACTIVE_TOURNAMENT_STORAGE_KEY = 'soloq_challenge_active_tournament_v2';
-const UNLOCKED_TOURNAMENTS_STORAGE_KEY = 'soloq_challenge_unlocked_tournaments_v1';
-const PLAYER_TOURNAMENT_MAP_KEY = 'soloq_challenge_player_tournament_v2';
-const PLAYER_ICONS_MAP_KEY = 'soloq_challenge_player_icons_v2';
-
-const DEFAULT_TOURNAMENTS = [
-  {
-    id: 'default-soloq',
-    name: 'SoloQ Principal',
-    subtitle: 'Grupo público inicial de clasificación y LP',
-    code: null,
-    createdAt: '2026-01-01T00:00:00.000Z',
-  },
-];
+const TOURNAMENTS_STORAGE_KEY = 'soloq_challenge_tournaments_v3';
+const ACTIVE_TOURNAMENT_STORAGE_KEY = 'soloq_challenge_active_tournament_v3';
+const PLAYER_TOURNAMENT_MAP_KEY = 'soloq_challenge_player_tournament_v3';
+const PLAYER_ICONS_MAP_KEY = 'soloq_challenge_player_icons_v3';
 
 function generateTournamentCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -286,17 +272,14 @@ function getStreaks(orderedMatches = []) {
 
 export default function App() {
   const [tournaments, setTournaments] = useState(() =>
-    readJsonStorage(TOURNAMENTS_STORAGE_KEY, DEFAULT_TOURNAMENTS)
+    readJsonStorage(TOURNAMENTS_STORAGE_KEY, [])
   );
   const [activeTournamentId, setActiveTournamentId] = useState(() => {
     const savedId = localStorage.getItem(ACTIVE_TOURNAMENT_STORAGE_KEY);
-    const list = readJsonStorage(TOURNAMENTS_STORAGE_KEY, DEFAULT_TOURNAMENTS);
+    const list = readJsonStorage(TOURNAMENTS_STORAGE_KEY, []);
     if (savedId && list.some((t) => t.id === savedId)) return savedId;
-    return list[0]?.id || 'default-soloq';
+    return null;
   });
-  const [unlockedTournamentIds, setUnlockedTournamentIds] = useState(() =>
-    readJsonStorage(UNLOCKED_TOURNAMENTS_STORAGE_KEY, ['default-soloq'])
-  );
   const [playerTournamentMap, setPlayerTournamentMap] = useState(() =>
     readJsonStorage(PLAYER_TOURNAMENT_MAP_KEY, {})
   );
@@ -315,20 +298,19 @@ export default function App() {
   const [copiedCode, setCopiedCode] = useState(false);
   const [hoveredPoint, setHoveredPoint] = useState(null);
 
-  const [showAddPlayer, setShowAddPlayer] = useState(false);
-  const [showCreateTournament, setShowCreateTournament] = useState(false);
-  const [pendingTournamentModal, setPendingTournamentModal] = useState(null);
+  const [lobbyMode, setLobbyMode] = useState('choose');
   const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [tournamentForm, setTournamentForm] = useState({
+    name: '',
+    subtitle: '',
+  });
+
+  const [showAddPlayer, setShowAddPlayer] = useState(false);
   const [selectedPlayerId, setSelectedPlayerId] = useState(null);
   const [filterPlayerId, setFilterPlayerId] = useState('all');
 
   const [verificationIconId, setVerificationIconId] = useState(29);
   const [detectedIconId, setDetectedIconId] = useState(null);
-
-  const [tournamentForm, setTournamentForm] = useState({
-    name: '',
-    subtitle: '',
-  });
 
   const [playerForm, setPlayerForm] = useState({
     name: '',
@@ -341,15 +323,15 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(ACTIVE_TOURNAMENT_STORAGE_KEY, activeTournamentId);
+      if (activeTournamentId) {
+        localStorage.setItem(ACTIVE_TOURNAMENT_STORAGE_KEY, activeTournamentId);
+      } else {
+        localStorage.removeItem(ACTIVE_TOURNAMENT_STORAGE_KEY);
+      }
     } catch {
       // Ignorar
     }
   }, [activeTournamentId]);
-
-  useEffect(() => {
-    writeJsonStorage(UNLOCKED_TOURNAMENTS_STORAGE_KEY, unlockedTournamentIds);
-  }, [unlockedTournamentIds]);
 
   useEffect(() => {
     writeJsonStorage(PLAYER_TOURNAMENT_MAP_KEY, playerTournamentMap);
@@ -378,10 +360,7 @@ export default function App() {
   };
 
   const activeTournament = useMemo(
-    () =>
-      tournaments.find((t) => t.id === activeTournamentId) ||
-      tournaments[0] ||
-      DEFAULT_TOURNAMENTS[0],
+    () => tournaments.find((t) => t.id === activeTournamentId) || null,
     [tournaments, activeTournamentId]
   );
 
@@ -397,43 +376,61 @@ export default function App() {
     }
   };
 
-  const handleSelectTournament = (tourney) => {
-    if (tourney.id === activeTournament.id) return;
-    const isUnlocked =
-      !tourney.code || unlockedTournamentIds.includes(tourney.id);
-    if (isUnlocked) {
-      setActiveTournamentId(tourney.id);
-      setHoveredPoint(null);
-      return;
-    }
-    setJoinCodeInput('');
-    setPendingTournamentModal(tourney);
+  const handleCreateTournament = (e) => {
+    e.preventDefault();
+    const cleanName = tournamentForm.name.trim();
+    if (!cleanName) return;
+
+    const code = generateTournamentCode();
+    const newT = {
+      id: `tourney-${Date.now()}`,
+      name: cleanName,
+      subtitle:
+        tournamentForm.subtitle.trim() || 'Torneo privado protegido por clave',
+      code,
+      createdAt: new Date().toISOString(),
+    };
+
+    setTournaments((prev) => [...prev, newT]);
+    setActiveTournamentId(newT.id);
+    setTournamentForm({ name: '', subtitle: '' });
+    setLobbyMode('choose');
+    setHoveredPoint(null);
+    showNotice('success', `Torneo "${newT.name}" creado · Clave: ${code}`);
   };
 
-  const handleUnlockTournament = (e) => {
+  const handleJoinByCode = (e) => {
     e.preventDefault();
-    if (!pendingTournamentModal) return;
     const entered = joinCodeInput.trim().toUpperCase();
-    const expected = String(pendingTournamentModal.code || '').toUpperCase();
-
-    if (!entered || entered !== expected) {
-      showNotice('error', 'Código incorrecto para entrar a este torneo.');
+    if (!entered) {
+      showNotice('error', 'Introduce la clave de un torneo.');
       return;
     }
 
-    setUnlockedTournamentIds((prev) =>
-      prev.includes(pendingTournamentModal.id)
-        ? prev
-        : [...prev, pendingTournamentModal.id]
+    const found = tournaments.find(
+      (t) => String(t.code || '').toUpperCase() === entered
     );
-    setActiveTournamentId(pendingTournamentModal.id);
-    setHoveredPoint(null);
-    showNotice(
-      'success',
-      `Acceso concedido a "${pendingTournamentModal.name}".`
-    );
-    setPendingTournamentModal(null);
+
+    if (!found) {
+      showNotice(
+        'error',
+        'No existe ningún torneo con esa clave. Crea uno o revisa la clave.'
+      );
+      return;
+    }
+
+    setActiveTournamentId(found.id);
     setJoinCodeInput('');
+    setLobbyMode('choose');
+    setHoveredPoint(null);
+    showNotice('success', `Has entrado a "${found.name}".`);
+  };
+
+  const handleLeaveTournament = () => {
+    setActiveTournamentId(null);
+    setSelectedPlayerId(null);
+    setHoveredPoint(null);
+    setLobbyMode('choose');
   };
 
   const assignPlayerToTournament = (playerId, tournamentId) => {
@@ -452,7 +449,7 @@ export default function App() {
   };
 
   const getPlayerTournamentId = (playerId) => {
-    return playerTournamentMap[playerId] || 'default-soloq';
+    return playerTournamentMap[playerId] || null;
   };
 
   const loadData = async (isBackground = false) => {
@@ -524,10 +521,11 @@ export default function App() {
   }, []);
 
   const tournamentPlayers = useMemo(() => {
+    if (!activeTournament) return [];
     return players.filter(
       (p) => getPlayerTournamentId(p.id) === activeTournament.id
     );
-  }, [players, playerTournamentMap, activeTournament.id]);
+  }, [players, playerTournamentMap, activeTournament]);
 
   const tournamentPlayerIds = useMemo(
     () => new Set(tournamentPlayers.map((p) => p.id)),
@@ -541,43 +539,7 @@ export default function App() {
   useEffect(() => {
     setFilterPlayerId('all');
     setHoveredPoint(null);
-  }, [activeTournament.id]);
-
-  const handleCreateTournament = (e) => {
-    e.preventDefault();
-    const cleanName = tournamentForm.name.trim();
-    if (!cleanName) return;
-
-    const code = generateTournamentCode();
-    const newT = {
-      id: `tourney-${Date.now()}`,
-      name: cleanName,
-      subtitle:
-        tournamentForm.subtitle.trim() || 'Grupo privado de SoloQ con código',
-      code,
-      createdAt: new Date().toISOString(),
-    };
-
-    setTournaments((prev) => [...prev, newT]);
-    setUnlockedTournamentIds((prev) => [...prev, newT.id]);
-    setActiveTournamentId(newT.id);
-    setTournamentForm({ name: '', subtitle: '' });
-    setShowCreateTournament(false);
-    showNotice('success', `Torneo "${newT.name}" creado · Código: ${code}`);
-  };
-
-  const handleDeleteTournament = (tourneyId) => {
-    if (tournaments.length <= 1) {
-      showNotice('error', 'Debe existir al menos un torneo activo.');
-      return;
-    }
-    const remaining = tournaments.filter((t) => t.id !== tourneyId);
-    setTournaments(remaining);
-    if (activeTournamentId === tourneyId) {
-      setActiveTournamentId(remaining[0].id);
-    }
-    showNotice('success', 'Torneo eliminado.');
-  };
+  }, [activeTournamentId]);
 
   const openAddPlayerModal = () => {
     const randomIcon =
@@ -608,6 +570,12 @@ export default function App() {
       );
 
       let runningLp = baseTotalLp;
+      const iconId =
+        playerIconsMap[p.id] ??
+        p.profile_icon_id ??
+        p.profileIconId ??
+        VERIFICATION_ICONS[idx % VERIFICATION_ICONS.length];
+
       const historyPoints = [
         {
           label: 'Inicio',
@@ -620,7 +588,7 @@ export default function App() {
           playerName: p.name,
           playerTag: p.tag,
           playerId: p.id,
-          iconId: null,
+          iconId,
         },
       ];
 
@@ -631,14 +599,6 @@ export default function App() {
       let totalCs = 0;
       const champCounts = new Map();
       const champWins = new Map();
-
-      const iconId =
-        playerIconsMap[p.id] ??
-        p.profile_icon_id ??
-        p.profileIconId ??
-        VERIFICATION_ICONS[idx % VERIFICATION_ICONS.length];
-
-      historyPoints[0].iconId = iconId;
 
       pMatches.forEach((m, mIdx) => {
         const delta = Number(m.lp_delta ?? m.lp_change) || 0;
@@ -1192,7 +1152,7 @@ export default function App() {
 
   const handleVerifyAndCreatePlayer = async (e) => {
     e.preventDefault();
-    if (!supabase) return;
+    if (!supabase || !activeTournament) return;
     if (!playerForm.name.trim() || !playerForm.tag.trim()) {
       showNotice('error', 'Indica el Nombre de invocador y el Tag.');
       return;
@@ -1470,6 +1430,204 @@ export default function App() {
     );
   };
 
+  if (!activeTournament) {
+    return (
+      <div className="min-h-screen bg-[#050811] text-[#F5EEDB] flex flex-col justify-between relative overflow-hidden">
+        <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(245,158,11,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(168,85,247,0.12),_transparent_50%)]" />
+
+        {toast && (
+          <div
+            className={`fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl border text-sm shadow-2xl backdrop-blur-md ${
+              toast.type === 'error'
+                ? 'bg-red-950/95 border-red-500/50 text-red-200'
+                : 'bg-emerald-950/95 border-emerald-500/50 text-emerald-200'
+            }`}
+          >
+            {toast.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{toast.message}</span>
+          </div>
+        )}
+
+        <main className="max-w-4xl w-full mx-auto px-4 py-12 my-auto relative z-10 space-y-8">
+          <div className="text-center space-y-3">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-amber-300 via-amber-500 to-purple-700 p-[1px] shadow-lg shadow-amber-500/20">
+              <div className="w-full h-full rounded-[15px] bg-[#090E1C] flex items-center justify-center text-amber-400">
+                <Crown className="w-7 h-7" />
+              </div>
+            </div>
+            <h1 className="text-2xl sm:text-4xl font-black tracking-wider bg-gradient-to-r from-amber-200 via-amber-400 to-purple-300 bg-clip-text text-transparent">
+              SOLOQ ARENA
+            </h1>
+            <p className="text-sm text-slate-400 max-w-md mx-auto">
+              Crea tu propio torneo para generar una clave de acceso o únete a un
+              torneo existente introduciendo su clave.
+            </p>
+          </div>
+
+          {lobbyMode === 'choose' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <button
+                type="button"
+                onClick={() => setLobbyMode('create')}
+                className="group rounded-2xl border border-purple-400/35 hover:border-purple-400 bg-gradient-to-b from-[#131028] to-[#090E1C] p-6 text-left space-y-3 transition shadow-xl"
+              >
+                <div className="w-11 h-11 rounded-xl bg-purple-500/15 border border-purple-400/40 flex items-center justify-center text-purple-300 group-hover:scale-105 transition">
+                  <Plus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-[#F5EEDB]">
+                    Crear torneo
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                    Configura un torneo nuevo y obtén una clave única para
+                    compartir con tus amigos.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLobbyMode('join')}
+                className="group rounded-2xl border border-amber-400/35 hover:border-amber-400 bg-gradient-to-b from-[#181322] to-[#090E1C] p-6 text-left space-y-3 transition shadow-xl"
+              >
+                <div className="w-11 h-11 rounded-xl bg-amber-400/15 border border-amber-400/40 flex items-center justify-center text-amber-300 group-hover:scale-105 transition">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-[#F5EEDB]">
+                    Unirse a un torneo
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                    Introduce la clave del torneo para acceder a su clasificación,
+                    gráficas y premios.
+                  </p>
+                </div>
+              </button>
+            </div>
+          )}
+
+          {lobbyMode === 'create' && (
+            <div className="max-w-md mx-auto rounded-2xl border border-purple-400/35 bg-[#0B1120]/95 p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Plus className="w-5 h-5 text-purple-300" />
+                  <h2 className="text-lg font-bold text-[#F5EEDB]">
+                    Crear tu torneo
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLobbyMode('choose')}
+                  className="text-xs text-slate-400 hover:text-white"
+                >
+                  Volver
+                </button>
+              </div>
+
+              <form onSubmit={handleCreateTournament} className="space-y-4">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Nombre del torneo
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={tournamentForm.name}
+                    onChange={(e) =>
+                      setTournamentForm({
+                        ...tournamentForm,
+                        name: e.target.value,
+                      })
+                    }
+                    placeholder="Ej. SoloQ Amigos EUW"
+                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Descripción (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={tournamentForm.subtitle}
+                    onChange={(e) =>
+                      setTournamentForm({
+                        ...tournamentForm,
+                        subtitle: e.target.value,
+                      })
+                    }
+                    placeholder="Ej. Reto de LP de pretemporada"
+                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-400"
+                  />
+                </div>
+
+                <div className="rounded-xl border border-amber-400/25 bg-[#060A12] p-3 text-xs text-slate-300">
+                  Se generará una clave automática al crearlo para entrar o
+                  invitar a otros jugadores.
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-amber-400 text-[#050811] text-sm font-bold hover:brightness-110 transition"
+                >
+                  Crear y generar clave
+                </button>
+              </form>
+            </div>
+          )}
+
+          {lobbyMode === 'join' && (
+            <div className="max-w-md mx-auto rounded-2xl border border-amber-400/35 bg-[#0B1120]/95 p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-5 h-5 text-amber-400" />
+                  <h2 className="text-lg font-bold text-[#F5EEDB]">
+                    Unirse con clave
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLobbyMode('choose')}
+                  className="text-xs text-slate-400 hover:text-white"
+                >
+                  Volver
+                </button>
+              </div>
+
+              <form onSubmit={handleJoinByCode} className="space-y-4">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Clave del torneo
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value)}
+                    placeholder="SOLOQ-XXXXXX"
+                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2.5 text-sm font-mono uppercase text-white focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold hover:bg-amber-300 transition"
+                >
+                  Entrar al torneo
+                </button>
+              </form>
+            </div>
+          )}
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#050811] text-[#F5EEDB] selection:bg-amber-400/25 selection:text-amber-100 relative overflow-x-hidden">
       <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(245,158,11,0.11),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(168,85,247,0.10),_transparent_50%)]" />
@@ -1502,17 +1660,14 @@ export default function App() {
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-lg sm:text-xl font-black tracking-wider bg-gradient-to-r from-amber-200 via-amber-400 to-purple-300 bg-clip-text text-transparent">
-                  SOLOQ ARENA
-                </h1>
-                <span className="text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full bg-amber-400/10 text-amber-300 border border-amber-400/30">
                   {activeTournament.name}
-                </span>
+                </h1>
                 {activeTournament.code && (
                   <button
                     type="button"
                     onClick={() => handleCopyCode(activeTournament.code)}
-                    className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-200 border border-purple-400/35 hover:bg-purple-500/25 transition"
-                    title="Copiar código del torneo"
+                    className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-purple-500/15 text-purple-200 border border-purple-400/35 hover:bg-purple-500/25 transition"
+                    title="Copiar clave del torneo"
                   >
                     <KeyRound className="w-3 h-3" />
                     <span>{activeTournament.code}</span>
@@ -1573,75 +1728,20 @@ export default function App() {
             <button
               type="button"
               onClick={openAddPlayerModal}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:brightness-110 text-[#050811] text-sm font-bold shadow-lg shadow-amber-500/20 transition"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:brightness-110 text-[#050811] text-sm font-bold shadow-lg shadow-amber-500/20 transition"
             >
               <Users className="w-4 h-4" />
               <span>Añadir jugador</span>
             </button>
-          </div>
-        </div>
-
-        <div className="border-t border-slate-800/70 bg-[#060A14]/95">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 overflow-x-auto">
-            <div className="flex items-center gap-2 shrink-0">
-              <Layers className="w-4 h-4 text-purple-400 shrink-0" />
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Torneos:
-              </span>
-              <div className="flex items-center gap-1.5">
-                {tournaments.map((t) => {
-                  const isActive = t.id === activeTournament.id;
-                  const isUnlocked =
-                    !t.code || unlockedTournamentIds.includes(t.id);
-                  const countInGroup = players.filter(
-                    (p) => getPlayerTournamentId(p.id) === t.id
-                  ).length;
-
-                  return (
-                    <div
-                      key={t.id}
-                      className={`inline-flex items-center gap-1.5 rounded-xl border text-xs font-semibold transition ${
-                        isActive
-                          ? 'bg-purple-500/20 border-purple-400/60 text-purple-200 shadow-sm shadow-purple-500/20'
-                          : 'bg-[#0B1222] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTournament(t)}
-                        className="px-3 py-1.5 flex items-center gap-2"
-                      >
-                        {!isUnlocked && (
-                          <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        )}
-                        <span>{t.name}</span>
-                        <span className="px-1.5 py-0.2 rounded-md bg-black/40 text-[10px] text-amber-300">
-                          {countInGroup}
-                        </span>
-                      </button>
-                      {tournaments.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteTournament(t.id)}
-                          className="pr-2 py-1.5 text-slate-500 hover:text-rose-400 transition"
-                          title="Eliminar torneo"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
 
             <button
               type="button"
-              onClick={() => setShowCreateTournament(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-purple-400/40 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 text-xs font-semibold shrink-0 transition"
+              onClick={handleLeaveTournament}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 bg-[#0C1324] hover:bg-slate-800 text-slate-300 text-xs sm:text-sm transition"
+              title="Cambiar o crear torneo"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Crear torneo</span>
+              <LogOut className="w-4 h-4" />
+              <span className="hidden sm:inline">Cambiar torneo</span>
             </button>
           </div>
         </div>
@@ -2373,151 +2473,6 @@ export default function App() {
         )}
       </main>
 
-      {showCreateTournament && (
-        <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-purple-400/35 bg-[#0B1120] p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <KeyRound className="w-5 h-5 text-purple-300" />
-                <h3 className="text-lg font-bold text-[#F5EEDB]">
-                  Crear torneo con código
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCreateTournament(false)}
-                className="p-1 text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateTournament} className="space-y-4">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  Nombre del torneo
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={tournamentForm.name}
-                  onChange={(e) =>
-                    setTournamentForm({ ...tournamentForm, name: e.target.value })
-                  }
-                  placeholder="Ej. SoloQ Amigos Invierno"
-                  className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-400"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  Descripción corta (opcional)
-                </label>
-                <input
-                  type="text"
-                  value={tournamentForm.subtitle}
-                  onChange={(e) =>
-                    setTournamentForm({
-                      ...tournamentForm,
-                      subtitle: e.target.value,
-                    })
-                  }
-                  placeholder="Ej. Solo para los del Discord"
-                  className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-400"
-                />
-              </div>
-
-              <div className="rounded-xl border border-amber-400/30 bg-[#060A12] p-3 text-xs text-slate-300">
-                Al crearlo se generará automáticamente un{' '}
-                <strong className="text-amber-300">código único</strong> para que
-                otros puedan entrar a este torneo.
-              </div>
-
-              <div className="pt-1 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateTournament(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-700 text-sm text-slate-300 hover:bg-slate-800"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-500 to-amber-400 text-[#050811] text-sm font-bold"
-                >
-                  Generar y crear
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {pendingTournamentModal && (
-        <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-amber-400/35 bg-[#0B1120] p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Lock className="w-5 h-5 text-amber-400" />
-                <h3 className="text-lg font-bold text-[#F5EEDB]">
-                  Entrar a {pendingTournamentModal.name}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPendingTournamentModal(null);
-                  setJoinCodeInput('');
-                }}
-                className="p-1 text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleUnlockTournament} className="space-y-4">
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Introduce el código de acceso del torneo para ver su clasificación,
-                partidas y premios.
-              </p>
-
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  Código del torneo
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={joinCodeInput}
-                  onChange={(e) => setJoinCodeInput(e.target.value)}
-                  placeholder="SOLOQ-XXXXXX"
-                  className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm font-mono uppercase text-white focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              <div className="pt-1 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingTournamentModal(null);
-                    setJoinCodeInput('');
-                  }}
-                  className="px-4 py-2 rounded-xl border border-slate-700 text-sm text-slate-300 hover:bg-slate-800"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold hover:bg-amber-300"
-                >
-                  Entrar al torneo
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {showAddPlayer && (
         <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-amber-400/35 bg-[#0B1120] p-6 space-y-4">
@@ -2649,7 +2604,7 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#060A12] p-3 rounded-xl border border-slate-800">
               <span className="text-slate-400">Torneo asignado:</span>
               <select
-                value={getPlayerTournamentId(selectedPlayer.id)}
+                value={getPlayerTournamentId(selectedPlayer.id) || ''}
                 onChange={(e) =>
                   assignPlayerToTournament(selectedPlayer.id, e.target.value)
                 }
