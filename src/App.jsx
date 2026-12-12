@@ -112,6 +112,7 @@ export default function App() {
   const [matches, setMatches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [syncingPlayerId, setSyncingPlayerId] = useState(null);
   const [toast, setToast] = useState(null);
 
   const [showAddPlayer, setShowAddPlayer] = useState(false);
@@ -304,50 +305,163 @@ export default function App() {
       }));
   }, [matches, players, filterPlayerId]);
 
+  const applyRiotPayload = async (playerRow, riotData, currentMatchesList = matches) => {
+    const existingIds = new Set(
+      currentMatchesList.map((m) => m.riot_match_id).filter(Boolean)
+    );
+
+    const newMatches = (riotData.recentMatches || [])
+      .filter((m) => m.riot_match_id && !existingIds.has(m.riot_match_id))
+      .map((m) => ({
+        player_id: playerRow.id,
+        riot_match_id: m.riot_match_id,
+        champion: m.champion || 'Desconocido',
+        result: m.result === 'WIN' ? 'WIN' : 'LOSS',
+        lp_delta: m.result === 'WIN' ? 20 : -18,
+        kills: Number(m.kills) || 0,
+        deaths: Number(m.deaths) || 0,
+        assists: Number(m.assists) || 0,
+        notes: `${m.role || 'MID'} · ${m.cs ?? 0} CS · Riot`,
+        created_at: m.created_at || new Date().toISOString(),
+      }));
+
+    if (newMatches.length > 0) {
+      const { error: insertError } = await supabase
+        .from('matches')
+        .insert(newMatches);
+      if (insertError) throw insertError;
+    }
+
+    const firstRole = riotData.recentMatches?.[0]?.role;
+    const detectedRole =
+      firstRole && firstRole !== 'INVALID' ? firstRole : playerRow.role || 'MID';
+    const topChamp =
+      riotData.recentMatches?.[0]?.champion || playerRow.main_champ || 'Lee Sin';
+
+    const playerUpdate = {
+      name: riotData.gameName || playerRow.name,
+      tag: riotData.tagLine || playerRow.tag,
+      role: detectedRole,
+      main_champ: topChamp,
+    };
+
+    if (riotData.soloQ) {
+      playerUpdate.initial_tier = riotData.soloQ.tier;
+      playerUpdate.initial_division = riotData.soloQ.rank;
+      playerUpdate.initial_lp = Number(riotData.soloQ.leaguePoints) || 0;
+    }
+
+    const { error: updateError } = await supabase
+      .from('players')
+      .update(playerUpdate)
+      .eq('id', playerRow.id);
+    if (updateError) throw updateError;
+
+    return newMatches.length;
+  };
+
+  const fetchRiotAccount = async (gameName, tagLine, count = 5) => {
+    const res = await fetch('/api/riot-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        gameName: String(gameName).trim(),
+        tagLine: String(tagLine).trim(),
+        region: 'euw1',
+        count,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'No se encontró el jugador en Riot API.');
+    }
+    return data;
+  };
+
+  const handleSyncRiotPlayer = async (player, e) => {
+    if (e) e.stopPropagation();
+    if (!supabase || !player) return;
+
+    setSyncingPlayerId(player.id);
+    try {
+      const riotData = await fetchRiotAccount(player.name, player.tag, 5);
+      const addedCount = await applyRiotPayload(player, riotData, matches);
+      showNotice(
+        'success',
+        addedCount > 0
+          ? `Sincronizadas ${addedCount} partidas nuevas de ${player.name}#${player.tag}.`
+          : `${player.name}#${player.tag} ya está al día (0 partidas nuevas).`
+      );
+      await loadData(true);
+    } catch (err) {
+      showNotice('error', err.message || 'No se pudo sincronizar con Riot.');
+    } finally {
+      setSyncingPlayerId(null);
+    }
+  };
+
   const handleCreatePlayer = async (e) => {
     e.preventDefault();
     if (!supabase) return;
-    if (!playerForm.name.trim()) {
-      showNotice('error', 'Indica el nombre del jugador.');
+    if (!playerForm.name.trim() || !playerForm.tag.trim()) {
+      showNotice('error', 'Indica Nombre de invocador y Tag.');
       return;
     }
 
-    const { data, error } = await supabase
-      .from('players')
-      .insert([
-        {
-          name: playerForm.name.trim(),
-          tag: (playerForm.tag || 'EUW').trim().toUpperCase(),
-          role: playerForm.role,
-          main_champ: playerForm.main_champ.trim() || 'Lee Sin',
-          initial_tier: playerForm.initial_tier,
-          initial_division: playerForm.initial_division,
-          initial_lp: Number(playerForm.initial_lp) || 0,
-        },
-      ])
-      .select()
-      .single();
+    setSyncing(true);
+    try {
+      const cleanName = playerForm.name.trim();
+      const cleanTag = playerForm.tag.trim().toUpperCase();
+      const riotData = await fetchRiotAccount(cleanName, cleanTag, 5);
 
-    if (error) {
-      showNotice('error', error.message);
-      return;
-    }
+      const firstRole = riotData.recentMatches?.[0]?.role;
+      const detectedRole =
+        firstRole && firstRole !== 'INVALID' ? firstRole : playerForm.role;
 
-    setPlayerForm({
-      name: '',
-      tag: 'EUW',
-      role: 'MID',
-      main_champ: '',
-      initial_tier: 'GOLD',
-      initial_division: 'I',
-      initial_lp: 0,
-    });
-    setShowAddPlayer(false);
-    if (data?.id) {
-      setMatchForm((prev) => ({ ...prev, player_id: data.id }));
+      const { data: createdPlayer, error: pError } = await supabase
+        .from('players')
+        .insert([
+          {
+            name: riotData.gameName || cleanName,
+            tag: riotData.tagLine || cleanTag,
+            role: detectedRole,
+            main_champ:
+              riotData.recentMatches?.[0]?.champion ||
+              playerForm.main_champ.trim() ||
+              'Lee Sin',
+            initial_tier: riotData.soloQ?.tier || playerForm.initial_tier,
+            initial_division: riotData.soloQ?.rank || playerForm.initial_division,
+            initial_lp: Number(riotData.soloQ?.leaguePoints) || 0,
+          },
+        ])
+        .select()
+        .single();
+
+      if (pError) throw pError;
+
+      const addedCount = await applyRiotPayload(createdPlayer, riotData, matches);
+
+      setPlayerForm({
+        name: '',
+        tag: 'EUW',
+        role: 'MID',
+        main_champ: '',
+        initial_tier: 'GOLD',
+        initial_division: 'I',
+        initial_lp: 0,
+      });
+      setShowAddPlayer(false);
+      setMatchForm((prev) => ({ ...prev, player_id: createdPlayer.id }));
+      showNotice(
+        'success',
+        `Detectado ${createdPlayer.name}#${createdPlayer.tag} (${addedCount} partidas importadas).`
+      );
+      await loadData(true);
+    } catch (err) {
+      showNotice('error', err.message || 'Error al detectar el jugador en Riot.');
+    } finally {
+      setSyncing(false);
     }
-    showNotice('success', 'Jugador añadido al reto.');
-    loadData(true);
   };
 
   const handleCreateMatch = async (e) => {
@@ -664,23 +778,35 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="text-right shrink-0">
-                            <div className="font-bold text-sm text-[#F0E6D2]">
-                              {p.currentLp} pts
-                            </div>
-                            <div
-                              className={`text-xs font-semibold flex items-center justify-end gap-0.5 ${
-                                p.lpGained >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                              }`}
+                          <div className="flex items-center gap-3 shrink-0">
+                            <button
+                              type="button"
+                              disabled={syncingPlayerId === p.id}
+                              onClick={(e) => handleSyncRiotPlayer(p, e)}
+                              className="px-2.5 py-1 rounded-lg border border-[#0AC8B9]/40 bg-[#0AC8B9]/10 hover:bg-[#0AC8B9]/20 text-[#0AC8B9] text-xs font-medium disabled:opacity-50 transition"
+                              title="Sincronizar partidas con Riot API"
                             >
-                              {p.lpGained >= 0 ? (
-                                <TrendingUp className="w-3.5 h-3.5" />
-                              ) : (
-                                <TrendingDown className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {p.lpGained >= 0 ? `+${p.lpGained}` : p.lpGained} LP
-                              </span>
+                              {syncingPlayerId === p.id ? 'Sync...' : 'Sync Riot'}
+                            </button>
+
+                            <div className="text-right">
+                              <div className="font-bold text-sm text-[#F0E6D2]">
+                                {p.currentLp} pts
+                              </div>
+                              <div
+                                className={`text-xs font-semibold flex items-center justify-end gap-0.5 ${
+                                  p.lpGained >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                }`}
+                              >
+                                {p.lpGained >= 0 ? (
+                                  <TrendingUp className="w-3.5 h-3.5" />
+                                ) : (
+                                  <TrendingDown className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {p.lpGained >= 0 ? `+${p.lpGained}` : p.lpGained} LP
+                                </span>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -905,7 +1031,9 @@ export default function App() {
         <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-[#C89B3C]/35 bg-[#0A1220] p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#F0E6D2]">Añadir jugador</h3>
+              <h3 className="text-lg font-bold text-[#F0E6D2]">
+                Detectar jugador en Riot
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowAddPlayer(false)}
@@ -936,6 +1064,7 @@ export default function App() {
                   <label className="block text-xs text-slate-400 mb-1">Tag</label>
                   <input
                     type="text"
+                    required
                     value={playerForm.tag}
                     onChange={(e) =>
                       setPlayerForm({ ...playerForm, tag: e.target.value })
@@ -948,7 +1077,9 @@ export default function App() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Rol</label>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Rol respaldo
+                  </label>
                   <select
                     value={playerForm.role}
                     onChange={(e) =>
@@ -965,7 +1096,7 @@ export default function App() {
                 </div>
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">
-                    Campeón principal
+                    Campeón respaldo
                   </label>
                   <input
                     type="text"
@@ -973,7 +1104,7 @@ export default function App() {
                     onChange={(e) =>
                       setPlayerForm({ ...playerForm, main_champ: e.target.value })
                     }
-                    placeholder="Ej. Lee Sin"
+                    placeholder="Auto con Riot"
                     className="w-full rounded-lg bg-[#060B13] border border-slate-700 px-3 py-2 text-sm text-white"
                   />
                 </div>
@@ -982,7 +1113,7 @@ export default function App() {
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">
-                    Liga inicial
+                    Liga respaldo
                   </label>
                   <select
                     value={playerForm.initial_tier}
@@ -1027,7 +1158,7 @@ export default function App() {
 
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">
-                    LP inicial
+                    LP respaldo
                   </label>
                   <input
                     type="number"
@@ -1051,9 +1182,10 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#C89B3C] text-[#060B13] text-sm font-semibold hover:bg-[#D6AA4B]"
+                  disabled={syncing}
+                  className="px-4 py-2 rounded-lg bg-[#C89B3C] text-[#060B13] text-sm font-semibold hover:bg-[#D6AA4B] disabled:opacity-50"
                 >
-                  Guardar jugador
+                  {syncing ? 'Buscando en Riot...' : 'Buscar y guardar'}
                 </button>
               </div>
             </form>
