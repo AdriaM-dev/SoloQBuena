@@ -96,6 +96,7 @@ export default async function handler(req, res) {
         };
       })
     );
+    
 
     const recentMatches = matchDetails.filter(Boolean);
 
