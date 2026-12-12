@@ -6,19 +6,26 @@ import {
   TrendingUp,
   TrendingDown,
   Users,
-  Swords,
   History,
   X,
   CheckCircle2,
   AlertCircle,
   Sparkles,
   RefreshCw,
-  BarChart3,
-  ShieldCheck,
   Award,
   Flame,
   Crosshair,
   Wheat,
+  Crown,
+  Layers,
+  Star,
+  Zap,
+  Shield,
+  Target,
+  KeyRound,
+  Lock,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
@@ -71,12 +78,12 @@ const TIER_COLORS = {
 };
 
 const SERIES_PALETTE = [
-  '#C89B3C',
+  '#F59E0B',
   '#0AC8B9',
-  '#60A5FA',
   '#A855F7',
-  '#F43F5E',
   '#34D399',
+  '#F43F5E',
+  '#60A5FA',
   '#FB923C',
   '#E879F9',
 ];
@@ -102,14 +109,58 @@ const CHAMPION_KEY_OVERRIDES = {
   nunu: 'Nunu',
   belveth: 'Belveth',
   ksante: 'KSante',
+  kaisa: 'Kaisa',
 };
 
 const VERIFICATION_ICONS = [28, 29, 0, 1, 2, 7];
 const DEFAULT_DDRAGON_VERSION = '16.24.1';
 const FALLBACK_CHAMPION_IMG = `https://ddragon.leagueoflegends.com/cdn/${DEFAULT_DDRAGON_VERSION}/img/champion/Ahri.png`;
 
+const TOURNAMENTS_STORAGE_KEY = 'soloq_challenge_tournaments_v2';
+const ACTIVE_TOURNAMENT_STORAGE_KEY = 'soloq_challenge_active_tournament_v2';
+const UNLOCKED_TOURNAMENTS_STORAGE_KEY = 'soloq_challenge_unlocked_tournaments_v1';
+const PLAYER_TOURNAMENT_MAP_KEY = 'soloq_challenge_player_tournament_v2';
+const PLAYER_ICONS_MAP_KEY = 'soloq_challenge_player_icons_v2';
+
+const DEFAULT_TOURNAMENTS = [
+  {
+    id: 'default-soloq',
+    name: 'SoloQ Principal',
+    subtitle: 'Grupo público inicial de clasificación y LP',
+    code: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+function generateTournamentCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let part = '';
+  for (let i = 0; i < 6; i += 1) {
+    part += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `SOLOQ-${part}`;
+}
+
+function readJsonStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignorar errores de cuota del navegador
+  }
+}
+
 function getProfileIconUrl(iconId, version = DEFAULT_DDRAGON_VERSION) {
-  const safeId = Number.isFinite(Number(iconId)) && Number(iconId) >= 0 ? Number(iconId) : 29;
+  const numeric = Number(iconId);
+  const safeId = Number.isFinite(numeric) && numeric >= 0 ? numeric : 29;
   return `https://ddragon.leagueoflegends.com/cdn/${version}/img/profileicon/${safeId}.png`;
 }
 
@@ -194,21 +245,62 @@ function extractCsFromNotes(notes = '') {
   return match ? Number(match[1]) : 0;
 }
 
-function getMaxStreak(orderedMatches = []) {
-  let current = 0;
-  let best = 0;
+function getStreaks(orderedMatches = []) {
+  let currentWin = 0;
+  let maxWin = 0;
+  let currentLoss = 0;
+  let maxLoss = 0;
+  let currentHighKda = 0;
+  let maxHighKda = 0;
+
   for (const m of orderedMatches) {
-    if (m.result === 'WIN' || m.win === true) {
-      current += 1;
-      if (current > best) best = current;
+    const isWin = m.result === 'WIN' || m.win === true;
+    const k = Number(m.kills) || 0;
+    const d = Number(m.deaths) || 0;
+    const a = Number(m.assists) || 0;
+    const kda = d === 0 ? k + a : (k + a) / d;
+
+    if (isWin) {
+      currentWin += 1;
+      if (currentWin > maxWin) maxWin = currentWin;
+      currentLoss = 0;
     } else {
-      current = 0;
+      currentLoss += 1;
+      if (currentLoss > maxLoss) maxLoss = currentLoss;
+      currentWin = 0;
+    }
+
+    if (kda >= 5) {
+      currentHighKda += 1;
+      if (currentHighKda > maxHighKda) maxHighKda = currentHighKda;
+    } else {
+      currentHighKda = 0;
     }
   }
-  return best;
+
+  return { maxWin, maxLoss, maxHighKda };
 }
 
 export default function App() {
+  const [tournaments, setTournaments] = useState(() =>
+    readJsonStorage(TOURNAMENTS_STORAGE_KEY, DEFAULT_TOURNAMENTS)
+  );
+  const [activeTournamentId, setActiveTournamentId] = useState(() => {
+    const savedId = localStorage.getItem(ACTIVE_TOURNAMENT_STORAGE_KEY);
+    const list = readJsonStorage(TOURNAMENTS_STORAGE_KEY, DEFAULT_TOURNAMENTS);
+    if (savedId && list.some((t) => t.id === savedId)) return savedId;
+    return list[0]?.id || 'default-soloq';
+  });
+  const [unlockedTournamentIds, setUnlockedTournamentIds] = useState(() =>
+    readJsonStorage(UNLOCKED_TOURNAMENTS_STORAGE_KEY, ['default-soloq'])
+  );
+  const [playerTournamentMap, setPlayerTournamentMap] = useState(() =>
+    readJsonStorage(PLAYER_TOURNAMENT_MAP_KEY, {})
+  );
+  const [playerIconsMap, setPlayerIconsMap] = useState(() =>
+    readJsonStorage(PLAYER_ICONS_MAP_KEY, {})
+  );
+
   const [players, setPlayers] = useState([]);
   const [matches, setMatches] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -217,14 +309,23 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('leaderboard');
   const [toast, setToast] = useState(null);
   const [ddragonVersion, setDdragonVersion] = useState(DEFAULT_DDRAGON_VERSION);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const [showAddPlayer, setShowAddPlayer] = useState(false);
   const [showAddMatch, setShowAddMatch] = useState(false);
+  const [showCreateTournament, setShowCreateTournament] = useState(false);
+  const [pendingTournamentModal, setPendingTournamentModal] = useState(null);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
   const [selectedPlayerId, setSelectedPlayerId] = useState(null);
   const [filterPlayerId, setFilterPlayerId] = useState('all');
 
   const [verificationIconId, setVerificationIconId] = useState(29);
   const [detectedIconId, setDetectedIconId] = useState(null);
+
+  const [tournamentForm, setTournamentForm] = useState({
+    name: '',
+    subtitle: '',
+  });
 
   const [playerForm, setPlayerForm] = useState({
     name: '',
@@ -243,6 +344,30 @@ export default function App() {
   });
 
   useEffect(() => {
+    writeJsonStorage(TOURNAMENTS_STORAGE_KEY, tournaments);
+  }, [tournaments]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_TOURNAMENT_STORAGE_KEY, activeTournamentId);
+    } catch {
+      // Ignorar
+    }
+  }, [activeTournamentId]);
+
+  useEffect(() => {
+    writeJsonStorage(UNLOCKED_TOURNAMENTS_STORAGE_KEY, unlockedTournamentIds);
+  }, [unlockedTournamentIds]);
+
+  useEffect(() => {
+    writeJsonStorage(PLAYER_TOURNAMENT_MAP_KEY, playerTournamentMap);
+  }, [playerTournamentMap]);
+
+  useEffect(() => {
+    writeJsonStorage(PLAYER_ICONS_MAP_KEY, playerIconsMap);
+  }, [playerIconsMap]);
+
+  useEffect(() => {
     fetch('https://ddragon.leagueoflegends.com/api/versions.json')
       .then((r) => (r.ok ? r.json() : null))
       .then((versions) => {
@@ -258,6 +383,82 @@ export default function App() {
     setTimeout(() => {
       setToast((prev) => (prev?.message === message ? null : prev));
     }, 4000);
+  };
+
+  const activeTournament = useMemo(
+    () =>
+      tournaments.find((t) => t.id === activeTournamentId) ||
+      tournaments[0] ||
+      DEFAULT_TOURNAMENTS[0],
+    [tournaments, activeTournamentId]
+  );
+
+  const handleCopyCode = async (code) => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      showNotice('success', `Código ${code} copiado.`);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      showNotice('error', 'No se pudo copiar al portapapeles.');
+    }
+  };
+
+  const handleSelectTournament = (tourney) => {
+    if (tourney.id === activeTournament.id) return;
+    const isUnlocked =
+      !tourney.code || unlockedTournamentIds.includes(tourney.id);
+    if (isUnlocked) {
+      setActiveTournamentId(tourney.id);
+      return;
+    }
+    setJoinCodeInput('');
+    setPendingTournamentModal(tourney);
+  };
+
+  const handleUnlockTournament = (e) => {
+    e.preventDefault();
+    if (!pendingTournamentModal) return;
+    const entered = joinCodeInput.trim().toUpperCase();
+    const expected = String(pendingTournamentModal.code || '').toUpperCase();
+
+    if (!entered || entered !== expected) {
+      showNotice('error', 'Código incorrecto para entrar a este torneo.');
+      return;
+    }
+
+    setUnlockedTournamentIds((prev) =>
+      prev.includes(pendingTournamentModal.id)
+        ? prev
+        : [...prev, pendingTournamentModal.id]
+    );
+    setActiveTournamentId(pendingTournamentModal.id);
+    showNotice(
+      'success',
+      `Acceso concedido a "${pendingTournamentModal.name}".`
+    );
+    setPendingTournamentModal(null);
+    setJoinCodeInput('');
+  };
+
+  const assignPlayerToTournament = (playerId, tournamentId) => {
+    setPlayerTournamentMap((prev) => ({
+      ...prev,
+      [playerId]: tournamentId,
+    }));
+  };
+
+  const savePlayerIcon = (playerId, iconId) => {
+    if (iconId === null || iconId === undefined) return;
+    setPlayerIconsMap((prev) => ({
+      ...prev,
+      [playerId]: Number(iconId),
+    }));
+  };
+
+  const getPlayerTournamentId = (playerId) => {
+    return playerTournamentMap[playerId] || 'default-soloq';
   };
 
   const loadData = async (isBackground = false) => {
@@ -288,12 +489,15 @@ export default function App() {
       setPlayers(loadedPlayers);
       setMatches(loadedMatches);
 
-      if (loadedPlayers.length > 0) {
-        setMatchForm((prev) => ({
-          ...prev,
-          player_id: prev.player_id || loadedPlayers[0].id,
-        }));
-      }
+      setPlayerIconsMap((prev) => {
+        const next = { ...prev };
+        for (const p of loadedPlayers) {
+          if (p.profile_icon_id !== undefined && p.profile_icon_id !== null) {
+            next[p.id] = Number(p.profile_icon_id);
+          }
+        }
+        return next;
+      });
     } catch (err) {
       showNotice('error', err.message || 'Error cargando datos desde Supabase.');
     } finally {
@@ -325,6 +529,74 @@ export default function App() {
     };
   }, []);
 
+  const tournamentPlayers = useMemo(() => {
+    return players.filter(
+      (p) => getPlayerTournamentId(p.id) === activeTournament.id
+    );
+  }, [players, playerTournamentMap, activeTournament.id]);
+
+  const tournamentPlayerIds = useMemo(
+    () => new Set(tournamentPlayers.map((p) => p.id)),
+    [tournamentPlayers]
+  );
+
+  const tournamentMatches = useMemo(() => {
+    return matches.filter((m) => tournamentPlayerIds.has(m.player_id));
+  }, [matches, tournamentPlayerIds]);
+
+  useEffect(() => {
+    if (tournamentPlayers.length > 0) {
+      setMatchForm((prev) => {
+        const existsInTournament = tournamentPlayers.some(
+          (p) => p.id === prev.player_id
+        );
+        return {
+          ...prev,
+          player_id: existsInTournament ? prev.player_id : tournamentPlayers[0].id,
+        };
+      });
+    } else {
+      setMatchForm((prev) => ({ ...prev, player_id: '' }));
+    }
+    setFilterPlayerId('all');
+  }, [activeTournament.id, tournamentPlayers]);
+
+  const handleCreateTournament = (e) => {
+    e.preventDefault();
+    const cleanName = tournamentForm.name.trim();
+    if (!cleanName) return;
+
+    const code = generateTournamentCode();
+    const newT = {
+      id: `tourney-${Date.now()}`,
+      name: cleanName,
+      subtitle:
+        tournamentForm.subtitle.trim() || 'Grupo privado de SoloQ con código',
+      code,
+      createdAt: new Date().toISOString(),
+    };
+
+    setTournaments((prev) => [...prev, newT]);
+    setUnlockedTournamentIds((prev) => [...prev, newT.id]);
+    setActiveTournamentId(newT.id);
+    setTournamentForm({ name: '', subtitle: '' });
+    setShowCreateTournament(false);
+    showNotice('success', `Torneo "${newT.name}" creado · Código: ${code}`);
+  };
+
+  const handleDeleteTournament = (tourneyId) => {
+    if (tournaments.length <= 1) {
+      showNotice('error', 'Debe existir al menos un torneo activo.');
+      return;
+    }
+    const remaining = tournaments.filter((t) => t.id !== tourneyId);
+    setTournaments(remaining);
+    if (activeTournamentId === tourneyId) {
+      setActiveTournamentId(remaining[0].id);
+    }
+    showNotice('success', 'Torneo eliminado.');
+  };
+
   const openAddPlayerModal = () => {
     const randomIcon =
       VERIFICATION_ICONS[Math.floor(Math.random() * VERIFICATION_ICONS.length)];
@@ -335,13 +607,13 @@ export default function App() {
 
   const enrichedPlayers = useMemo(() => {
     const matchesByPlayer = new Map();
-    for (const m of matches) {
+    for (const m of tournamentMatches) {
       const list = matchesByPlayer.get(m.player_id) || [];
       list.push(m);
       matchesByPlayer.set(m.player_id, list);
     }
 
-    const computed = players.map((p, idx) => {
+    const computed = tournamentPlayers.map((p, idx) => {
       const pMatches = (matchesByPlayer.get(p.id) || []).slice().sort(
         (a, b) => new Date(a.created_at) - new Date(b.created_at)
       );
@@ -364,11 +636,13 @@ export default function App() {
       let totalAssists = 0;
       let totalCs = 0;
       const champCounts = new Map();
+      const champWins = new Map();
 
       pMatches.forEach((m, mIdx) => {
         const delta = Number(m.lp_delta ?? m.lp_change) || 0;
         runningLp = Math.max(0, runningLp + delta);
-        if (m.result === 'WIN' || m.win === true) wins += 1;
+        const isWin = m.result === 'WIN' || m.win === true;
+        if (isWin) wins += 1;
         totalKills += Number(m.kills) || 0;
         totalDeaths += Number(m.deaths) || 0;
         totalAssists += Number(m.assists) || 0;
@@ -376,13 +650,16 @@ export default function App() {
 
         if (m.champion) {
           champCounts.set(m.champion, (champCounts.get(m.champion) || 0) + 1);
+          if (isWin) {
+            champWins.set(m.champion, (champWins.get(m.champion) || 0) + 1);
+          }
         }
 
         historyPoints.push({
           label: `P${mIdx + 1}`,
           lp: runningLp,
           delta,
-          result: m.result,
+          result: isWin ? 'WIN' : 'LOSS',
           champion: m.champion,
         });
       });
@@ -397,15 +674,37 @@ export default function App() {
           : (totalKills + totalAssists) / totalDeaths;
       const avgKda = kdaNumeric.toFixed(2);
       const avgCs = games > 0 ? Math.round(totalCs / games) : 0;
-      const maxStreak = getMaxStreak(pMatches);
+      const streaks = getStreaks(pMatches);
 
       let mostPlayedChamp = p.main_champ || 'Ahri';
       if (champCounts.size > 0) {
         mostPlayedChamp = [...champCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
       }
 
-      const lastFive = pMatches.slice(-5).map((m) => m.result || (m.win ? 'WIN' : 'LOSS'));
+      let bestChampEntry = null;
+      for (const [champ, totalGames] of champCounts.entries()) {
+        const cWins = champWins.get(champ) || 0;
+        const rate = Math.round((cWins / totalGames) * 100);
+        if (
+          !bestChampEntry ||
+          rate > bestChampEntry.winrate ||
+          (rate === bestChampEntry.winrate && totalGames > bestChampEntry.games)
+        ) {
+          bestChampEntry = {
+            champion: champ,
+            wins: cWins,
+            games: totalGames,
+            winrate: rate,
+          };
+        }
+      }
+
+      const lastFive = pMatches
+        .slice(-5)
+        .map((m) => m.result || (m.win ? 'WIN' : 'LOSS'));
+
       const iconId =
+        playerIconsMap[p.id] ??
         p.profile_icon_id ??
         p.profileIconId ??
         VERIFICATION_ICONS[idx % VERIFICATION_ICONS.length];
@@ -424,7 +723,14 @@ export default function App() {
         kdaNumeric,
         avgKda,
         avgCs,
-        maxStreak,
+        totalKills,
+        totalDeaths,
+        totalAssists,
+        distinctChampionsCount: champCounts.size,
+        bestChampEntry,
+        maxWinStreak: streaks.maxWin,
+        maxLossStreak: streaks.maxLoss,
+        maxHighKdaStreak: streaks.maxHighKda,
         mostPlayedChamp,
         lastFive,
         rankLabel: formatRank(runningLp, detectedTier),
@@ -439,95 +745,211 @@ export default function App() {
       if (b.currentLp !== a.currentLp) return b.currentLp - a.currentLp;
       return b.lpGained - a.lpGained;
     });
-  }, [players, matches]);
+  }, [tournamentPlayers, tournamentMatches, playerIconsMap]);
+
+  const generalStats = useMemo(() => {
+    const totalGames = tournamentMatches.length;
+    const totalWins = tournamentMatches.filter(
+      (m) => m.result === 'WIN' || m.win === true
+    ).length;
+    const avgWinrate =
+      totalGames > 0 ? Math.round((totalWins / totalGames) * 100) : 0;
+
+    const killsSum = tournamentMatches.reduce(
+      (acc, m) => acc + (Number(m.kills) || 0),
+      0
+    );
+    const deathsSum = tournamentMatches.reduce(
+      (acc, m) => acc + (Number(m.deaths) || 0),
+      0
+    );
+    const assistsSum = tournamentMatches.reduce(
+      (acc, m) => acc + (Number(m.assists) || 0),
+      0
+    );
+    const globalKda =
+      deathsSum === 0
+        ? (killsSum + assistsSum).toFixed(2)
+        : ((killsSum + assistsSum) / deathsSum).toFixed(2);
+
+    const csValues = tournamentMatches.map((m) => extractCsFromNotes(m.notes));
+    const avgCsGlobal =
+      csValues.length > 0
+        ? Math.round(csValues.reduce((a, b) => a + b, 0) / csValues.length)
+        : 0;
+
+    const champFreq = new Map();
+    for (const m of tournamentMatches) {
+      if (m.champion) {
+        champFreq.set(m.champion, (champFreq.get(m.champion) || 0) + 1);
+      }
+    }
+    const topChampion =
+      champFreq.size > 0
+        ? [...champFreq.entries()].sort((a, b) => b[1] - a[1])[0]
+        : null;
+
+    return {
+      totalGames,
+      avgWinrate,
+      globalKda,
+      avgCsGlobal,
+      topChampionName: topChampion ? topChampion[0] : 'Ahri',
+      topChampionCount: topChampion ? topChampion[1] : 0,
+    };
+  }, [tournamentMatches]);
 
   const awards = useMemo(() => {
     if (enrichedPlayers.length === 0) return [];
 
-    const bestClimb = [...enrichedPlayers].sort((a, b) => b.lpGained - a.lpGained)[0];
-    const bestWinrate = [...enrichedPlayers]
-      .filter((p) => p.games > 0)
-      .sort((a, b) => b.winrate - a.winrate || b.wins - a.wins)[0];
-    const bestKda = [...enrichedPlayers]
-      .filter((p) => p.games > 0)
-      .sort((a, b) => b.kdaNumeric - a.kdaNumeric)[0];
-    const bestFarm = [...enrichedPlayers]
-      .filter((p) => p.avgCs > 0)
-      .sort((a, b) => b.avgCs - a.avgCs)[0];
-    const bestStreak = [...enrichedPlayers].sort((a, b) => b.maxStreak - a.maxStreak)[0];
-    const mostGrind = [...enrichedPlayers].sort((a, b) => b.games - a.games)[0];
-
+    const withGames = enrichedPlayers.filter((p) => p.games > 0);
     const list = [];
 
+    const bestClimb = [...enrichedPlayers].sort((a, b) => b.lpGained - a.lpGained)[0];
     if (bestClimb) {
       list.push({
         id: 'climb',
-        title: 'Mayor subida',
-        subtitle: 'Más LP ganados en el reto',
-        player: bestClimb,
-        value: `${bestClimb.lpGained >= 0 ? '+' : ''}${bestClimb.lpGained} LP`,
-        accent: '#C89B3C',
+        title: 'Mayor Escalada',
+        description: 'Más LP netos ganados en el torneo.',
+        winners: [
+          {
+            player: bestClimb,
+            champion: bestClimb.mostPlayedChamp,
+            metric: `${bestClimb.lpGained >= 0 ? '+' : ''}${bestClimb.lpGained} LP`,
+            detail: bestClimb.rankLabel,
+          },
+        ],
+        accent: '#F59E0B',
         Icon: TrendingUp,
       });
     }
 
-    if (bestWinrate) {
+    const bestChampPool = withGames
+      .filter((p) => p.bestChampEntry)
+      .sort(
+        (a, b) =>
+          b.bestChampEntry.winrate - a.bestChampEntry.winrate ||
+          b.bestChampEntry.games - a.bestChampEntry.games
+      )
+      .slice(0, 2);
+
+    if (bestChampPool.length > 0) {
       list.push({
-        id: 'winrate',
-        title: 'Rey del Winrate',
-        subtitle: `${bestWinrate.wins}V - ${bestWinrate.losses}D`,
-        player: bestWinrate,
-        value: `${bestWinrate.winrate}% WR`,
-        accent: '#10B981',
-        Icon: Award,
+        id: 'main-character',
+        title: 'Main Character',
+        description: 'Mejor porcentaje de victorias con un campeón.',
+        winners: bestChampPool.map((p) => ({
+          player: p,
+          champion: p.bestChampEntry.champion,
+          metric: `${p.bestChampEntry.winrate}% de victorias`,
+          detail: `${p.bestChampEntry.champion} · ${p.bestChampEntry.wins} de ${p.bestChampEntry.games}`,
+        })),
+        accent: '#A855F7',
+        Icon: Star,
       });
     }
 
-    if (bestKda) {
+    const nonstopWinners = [...enrichedPlayers]
+      .filter((p) => p.maxWinStreak > 0)
+      .sort((a, b) => b.maxWinStreak - a.maxWinStreak)
+      .slice(0, 3);
+
+    if (nonstopWinners.length > 0) {
       list.push({
-        id: 'kda',
-        title: 'Manos de seda',
-        subtitle: 'Mejor KDA promedio',
-        player: bestKda,
-        value: `${bestKda.avgKda} KDA`,
+        id: 'nonstop',
+        title: 'Nonstop',
+        description: 'Racha de victorias consecutivas más larga.',
+        winners: nonstopWinners.map((p) => ({
+          player: p,
+          champion: p.mostPlayedChamp,
+          metric: `${p.maxWinStreak} ${p.maxWinStreak === 1 ? 'victoria seguida' : 'victorias seguidas'}`,
+          detail: `${p.winrate}% WR total`,
+        })),
         accent: '#0AC8B9',
-        Icon: Crosshair,
-      });
-    }
-
-    if (bestStreak && bestStreak.maxStreak > 0) {
-      list.push({
-        id: 'streak',
-        title: 'Racha imparable',
-        subtitle: 'Victorias consecutivas',
-        player: bestStreak,
-        value: `${bestStreak.maxStreak} seguidas`,
-        accent: '#F59E0B',
         Icon: Flame,
       });
     }
 
-    if (bestFarm) {
+    const kdaWinners = [...withGames]
+      .sort((a, b) => b.kdaNumeric - a.kdaNumeric)
+      .slice(0, 2);
+
+    if (kdaWinners.length > 0) {
       list.push({
-        id: 'farm',
-        title: 'Aspiradora de súbditos',
-        subtitle: 'Mejor media de CS',
-        player: bestFarm,
-        value: `${bestFarm.avgCs} CS`,
+        id: 'kda-player',
+        title: 'KDA Player',
+        description: 'Mejor KDA promedio por partida.',
+        winners: kdaWinners.map((p) => ({
+          player: p,
+          champion: p.mostPlayedChamp,
+          metric: `KDA ${p.avgKda}`,
+          detail: `${p.games} ${p.games === 1 ? 'partida' : 'partidas'}`,
+        })),
+        accent: '#34D399',
+        Icon: Crosshair,
+      });
+    }
+
+    const flyingWinners = [...enrichedPlayers]
+      .filter((p) => p.maxHighKdaStreak > 0)
+      .sort((a, b) => b.maxHighKdaStreak - a.maxHighKdaStreak)
+      .slice(0, 2);
+
+    if (flyingWinners.length > 0) {
+      list.push({
+        id: 'flying',
+        title: 'Flying',
+        description: 'Partidas seguidas con KDA de 5 o más.',
+        winners: flyingWinners.map((p) => ({
+          player: p,
+          champion: p.mostPlayedChamp,
+          metric: `${p.maxHighKdaStreak} seguidas con KDA 5+`,
+          detail: `Media ${p.avgKda}`,
+        })),
         accent: '#60A5FA',
+        Icon: Zap,
+      });
+    }
+
+    const farmWinners = [...enrichedPlayers]
+      .filter((p) => p.avgCs > 0)
+      .sort((a, b) => b.avgCs - a.avgCs)
+      .slice(0, 2);
+
+    if (farmWinners.length > 0) {
+      list.push({
+        id: 'cs-machine',
+        title: 'CS Machine',
+        description: 'Mayor media de súbditos por partida.',
+        winners: farmWinners.map((p) => ({
+          player: p,
+          champion: p.mostPlayedChamp,
+          metric: `${p.avgCs} CS medios`,
+          detail: `${p.games} ${p.games === 1 ? 'partida' : 'partidas'}`,
+        })),
+        accent: '#FBBF24',
         Icon: Wheat,
       });
     }
 
-    if (mostGrind && mostGrind.games > 0) {
+    const lossStreakWinners = [...enrichedPlayers]
+      .filter((p) => p.maxLossStreak >= 2)
+      .sort((a, b) => b.maxLossStreak - a.maxLossStreak)
+      .slice(0, 2);
+
+    if (lossStreakWinners.length > 0) {
       list.push({
-        id: 'grind',
-        title: 'Vicio en SoloQ',
-        subtitle: 'Más partidas disputadas',
-        player: mostGrind,
-        value: `${mostGrind.games} partidas`,
-        accent: '#A855F7',
-        Icon: Swords,
+        id: 'c-queue',
+        title: 'C Queue',
+        description: 'Racha de derrotas consecutivas más larga.',
+        winners: lossStreakWinners.map((p) => ({
+          player: p,
+          champion: p.mostPlayedChamp,
+          metric: `${p.maxLossStreak} derrotas seguidas`,
+          detail: 'Ánimo en la siguiente cola',
+        })),
+        accent: '#F43F5E',
+        Icon: TrendingDown,
       });
     }
 
@@ -540,14 +962,14 @@ export default function App() {
   );
 
   const filteredMatches = useMemo(() => {
-    const playerMap = new Map(players.map((p) => [p.id, p]));
-    return matches
+    const playerMap = new Map(tournamentPlayers.map((p) => [p.id, p]));
+    return tournamentMatches
       .filter((m) => filterPlayerId === 'all' || m.player_id === filterPlayerId)
       .map((m) => ({
         ...m,
         player: playerMap.get(m.player_id),
       }));
-  }, [matches, players, filterPlayerId]);
+  }, [tournamentMatches, tournamentPlayers, filterPlayerId]);
 
   const fetchRiotAccount = async (gameName, tagLine, count = 3) => {
     const res = await fetch('/api/riot-sync', {
@@ -607,6 +1029,10 @@ export default function App() {
     );
     const topChamp =
       riotData.recentMatches?.[0]?.champion || playerRow.main_champ || 'Lee Sin';
+
+    if (riotData.profileIconId !== null && riotData.profileIconId !== undefined) {
+      savePlayerIcon(playerRow.id, riotData.profileIconId);
+    }
 
     const playerUpdate = {
       name: riotData.gameName || playerRow.name,
@@ -669,6 +1095,11 @@ export default function App() {
 
       if (pError) throw pError;
 
+      assignPlayerToTournament(createdPlayer.id, activeTournament.id);
+      if (riotData.profileIconId !== null && riotData.profileIconId !== undefined) {
+        savePlayerIcon(createdPlayer.id, riotData.profileIconId);
+      }
+
       const addedCount = await applyRiotPayload(createdPlayer, riotData, matches);
 
       setPlayerForm({ name: '', tag: '10074' });
@@ -676,7 +1107,7 @@ export default function App() {
       setMatchForm((prev) => ({ ...prev, player_id: createdPlayer.id }));
       showNotice(
         'success',
-        `Verificado ${createdPlayer.name}#${createdPlayer.tag} (${addedCount} partidas cargadas).`
+        `Verificado ${createdPlayer.name}#${createdPlayer.tag} en ${activeTournament.name} (${addedCount} partidas).`
       );
       await loadData(true);
     } catch (err) {
@@ -719,7 +1150,7 @@ export default function App() {
     const isWin = matchForm.result === 'WIN';
     const rawDelta = Math.abs(Number(matchForm.lp_delta) || 0);
     const signedDelta = isWin ? rawDelta : -rawDelta;
-    const selectedP = players.find((p) => p.id === matchForm.player_id);
+    const selectedP = tournamentPlayers.find((p) => p.id === matchForm.player_id);
     const fallbackRole = normalizeRole(selectedP?.role);
 
     const { error } = await supabase.from('matches').insert([
@@ -814,7 +1245,9 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#060A12] text-[#F2EAD8] selection:bg-[#C89B3C]/30 selection:text-[#F2EAD8]">
+    <div className="min-h-screen bg-[#050811] text-[#F5EEDB] selection:bg-amber-400/25 selection:text-amber-100 relative overflow-x-hidden">
+      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(245,158,11,0.11),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(168,85,247,0.10),_transparent_50%)]" />
+
       {toast && (
         <div
           className={`fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl border text-sm shadow-2xl backdrop-blur-md ${
@@ -832,34 +1265,52 @@ export default function App() {
         </div>
       )}
 
-      <header className="border-b border-[#C89B3C]/20 bg-[#080F1C]/90 backdrop-blur-md sticky top-0 z-30">
+      <header className="border-b border-amber-400/20 bg-[#080D1A]/90 backdrop-blur-xl sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#D6AC4B] via-[#C89B3C] to-[#7C5A22] flex items-center justify-center text-[#060A12] shadow-lg shadow-[#C89B3C]/20">
-              <Swords className="w-5 h-5" />
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-300 via-amber-500 to-purple-700 p-[1px] shadow-lg shadow-amber-500/15">
+              <div className="w-full h-full rounded-[15px] bg-[#090E1C] flex items-center justify-center text-amber-400">
+                <Crown className="w-5 h-5" />
+              </div>
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-extrabold tracking-wide text-[#F2EAD8]">
-                  SOLOQ CHALLENGE
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-lg sm:text-xl font-black tracking-wider bg-gradient-to-r from-amber-200 via-amber-400 to-purple-300 bg-clip-text text-transparent">
+                  SOLOQ ARENA
                 </h1>
-                <span className="text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 rounded-full bg-[#0AC8B9]/10 text-[#0AC8B9] border border-[#0AC8B9]/30">
-                  Live Ladder
+                <span className="text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full bg-amber-400/10 text-amber-300 border border-amber-400/30">
+                  {activeTournament.name}
                 </span>
+                {activeTournament.code && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCode(activeTournament.code)}
+                    className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-200 border border-purple-400/35 hover:bg-purple-500/25 transition"
+                    title="Copiar código del torneo"
+                  >
+                    <KeyRound className="w-3 h-3" />
+                    <span>{activeTournament.code}</span>
+                    {copiedCode ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3 text-purple-300" />
+                    )}
+                  </button>
+                )}
               </div>
               <p className="text-xs text-slate-400">
-                Liga privada entre amigos · Riot ID, iconos, campeones y premios
+                {activeTournament.subtitle}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-[#060A12] p-1 rounded-xl border border-slate-800/90">
+          <div className="flex items-center gap-1 bg-[#050811] p-1 rounded-xl border border-slate-800/90">
             <button
               type="button"
               onClick={() => setActiveTab('leaderboard')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition ${
                 activeTab === 'leaderboard'
-                  ? 'bg-gradient-to-r from-[#D6AC4B] to-[#C89B3C] text-[#060A12] shadow-xs'
+                  ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-[#050811] shadow-sm'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -871,7 +1322,7 @@ export default function App() {
               onClick={() => setActiveTab('stats')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition ${
                 activeTab === 'stats'
-                  ? 'bg-[#0AC8B9] text-[#060A12] shadow-xs'
+                  ? 'bg-gradient-to-r from-purple-500 to-cyan-400 text-[#050811] shadow-sm'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -884,11 +1335,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => loadData(true)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-800 bg-[#0B1424] hover:bg-slate-800/80 text-slate-300 text-xs sm:text-sm transition"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-800 bg-[#0C1324] hover:bg-slate-800/80 text-slate-300 text-xs sm:text-sm transition"
               title="Actualizar datos desde Supabase"
             >
               <RefreshCw
-                className={`w-4 h-4 ${syncing ? 'animate-spin text-[#0AC8B9]' : ''}`}
+                className={`w-4 h-4 ${syncing ? 'animate-spin text-amber-400' : ''}`}
               />
               <span className="hidden sm:inline">Refrescar</span>
             </button>
@@ -896,7 +1347,7 @@ export default function App() {
             <button
               type="button"
               onClick={openAddPlayerModal}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#0AC8B9]/40 bg-[#0AC8B9]/10 hover:bg-[#0AC8B9]/20 text-[#0AC8B9] text-sm font-medium transition"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-cyan-400/35 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-300 text-sm font-semibold transition"
             >
               <Users className="w-4 h-4" />
               <span>Añadir jugador</span>
@@ -905,41 +1356,191 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                if (players.length === 0) {
-                  showNotice('error', 'Primero añade al menos un jugador.');
+                if (tournamentPlayers.length === 0) {
+                  showNotice(
+                    'error',
+                    `Añade al menos un jugador a "${activeTournament.name}".`
+                  );
                   openAddPlayerModal();
                   return;
                 }
                 setShowAddMatch(true);
               }}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#D6AC4B] to-[#B7892B] hover:from-[#E0B95C] hover:to-[#C69635] text-[#060A12] text-sm font-bold shadow-md shadow-[#C89B3C]/20 transition"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:brightness-110 text-[#050811] text-sm font-bold shadow-lg shadow-amber-500/20 transition"
             >
               <Plus className="w-4 h-4" />
               <span>Registrar partida</span>
             </button>
           </div>
         </div>
+
+        <div className="border-t border-slate-800/70 bg-[#060A14]/95">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 overflow-x-auto">
+            <div className="flex items-center gap-2 shrink-0">
+              <Layers className="w-4 h-4 text-purple-400 shrink-0" />
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Torneos:
+              </span>
+              <div className="flex items-center gap-1.5">
+                {tournaments.map((t) => {
+                  const isActive = t.id === activeTournament.id;
+                  const isUnlocked =
+                    !t.code || unlockedTournamentIds.includes(t.id);
+                  const countInGroup = players.filter(
+                    (p) => getPlayerTournamentId(p.id) === t.id
+                  ).length;
+
+                  return (
+                    <div
+                      key={t.id}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border text-xs font-semibold transition ${
+                        isActive
+                          ? 'bg-purple-500/20 border-purple-400/60 text-purple-200 shadow-sm shadow-purple-500/20'
+                          : 'bg-[#0B1222] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTournament(t)}
+                        className="px-3 py-1.5 flex items-center gap-2"
+                      >
+                        {!isUnlocked && (
+                          <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        )}
+                        <span>{t.name}</span>
+                        <span className="px-1.5 py-0.2 rounded-md bg-black/40 text-[10px] text-amber-300">
+                          {countInGroup}
+                        </span>
+                      </button>
+                      {tournaments.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTournament(t.id)}
+                          className="pr-2 py-1.5 text-slate-500 hover:text-rose-400 transition"
+                          title="Eliminar torneo"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowCreateTournament(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-purple-400/40 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 text-xs font-semibold shrink-0 transition"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Crear torneo</span>
+            </button>
+          </div>
+        </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 relative z-10">
         {loading ? (
-          <div className="rounded-2xl border border-slate-800/90 bg-[#0B1322] p-12 text-center text-slate-400">
+          <div className="rounded-2xl border border-slate-800/90 bg-[#0B1120]/90 p-12 text-center text-slate-400">
             Cargando datos del reto desde Supabase...
           </div>
         ) : activeTab === 'stats' ? (
           <div className="space-y-6">
-            <section className="rounded-2xl border border-[#C89B3C]/25 bg-gradient-to-b from-[#0E182B] to-[#09101D] p-5 sm:p-6 space-y-4">
+            <section className="rounded-2xl border border-purple-400/25 bg-gradient-to-br from-[#121026] via-[#0C1222] to-[#080E1B] p-5 sm:p-6 space-y-4 shadow-xl">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-[#C89B3C]/15 border border-[#C89B3C]/35 flex items-center justify-center text-[#C89B3C]">
+                  <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-400/35 flex items-center justify-center text-purple-300">
+                    <Target className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="font-bold text-base sm:text-lg text-[#F5EEDB]">
+                      Stats generales · {activeTournament.name}
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      Panorama global de partidas, KDA, farmeo y campeón más pickeado
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="rounded-xl border border-slate-800/90 bg-[#070B16]/90 p-4">
+                  <div className="text-xs text-slate-400 uppercase tracking-wider">
+                    Winrate global
+                  </div>
+                  <div className="mt-1 text-2xl font-black text-emerald-400">
+                    {generalStats.avgWinrate}%
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    En {generalStats.totalGames} partidas del grupo
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-800/90 bg-[#070B16]/90 p-4">
+                  <div className="text-xs text-slate-400 uppercase tracking-wider">
+                    KDA medio del grupo
+                  </div>
+                  <div className="mt-1 text-2xl font-black text-cyan-300">
+                    {generalStats.globalKda}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Rendimiento acumulado
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-800/90 bg-[#070B16]/90 p-4">
+                  <div className="text-xs text-slate-400 uppercase tracking-wider">
+                    CS medio por partida
+                  </div>
+                  <div className="mt-1 text-2xl font-black text-amber-300">
+                    {generalStats.avgCsGlobal}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Farmeo promedio registrado
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-800/90 bg-[#070B16]/90 p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs text-slate-400 uppercase tracking-wider">
+                      Campeón top
+                    </div>
+                    <div className="mt-1 text-lg font-black text-purple-300 truncate">
+                      {generalStats.topChampionName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {generalStats.topChampionCount}{' '}
+                      {generalStats.topChampionCount === 1 ? 'partida' : 'partidas'}
+                    </div>
+                  </div>
+                  <img
+                    src={getChampionIconUrl(
+                      generalStats.topChampionName,
+                      ddragonVersion
+                    )}
+                    alt={generalStats.topChampionName}
+                    onError={(e) => {
+                      e.currentTarget.src = FALLBACK_CHAMPION_IMG;
+                    }}
+                    className="w-12 h-12 rounded-xl border border-purple-400/35 object-cover shrink-0 bg-slate-900"
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-2xl border border-amber-400/20 bg-gradient-to-b from-[#131024] to-[#090E1B] p-5 sm:p-6 space-y-4 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-400/15 border border-amber-400/35 flex items-center justify-center text-amber-300">
                     <Award className="w-5 h-5" />
                   </div>
                   <div>
-                    <h2 className="font-bold text-base sm:text-lg text-[#F2EAD8]">
-                      Premios y mejores stats del reto
+                    <h2 className="font-bold text-base sm:text-lg text-[#F5EEDB]">
+                      Premios de SoloQ
                     </h2>
                     <p className="text-xs text-slate-400">
-                      Quién manda en cada categoría estadística
+                      Reconocimientos a los mejores y más destacados del torneo
                     </p>
                   </div>
                 </div>
@@ -947,83 +1548,97 @@ export default function App() {
 
               {awards.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-400 rounded-xl border border-slate-800/80 bg-[#060A12]/60">
-                  Añade jugadores y registra partidas para repartir los premios de stats.
+                  Añade jugadores y registra partidas en {activeTournament.name} para ver los premios.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {awards.map(({ id, title, subtitle, player, value, accent, Icon }) => (
-                    <div
-                      key={id}
-                      onClick={() => setSelectedPlayerId(player.id)}
-                      className="rounded-xl border border-slate-800/90 hover:border-[#C89B3C]/45 bg-[#070D19]/90 p-4 cursor-pointer transition flex flex-col justify-between gap-4"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            {title}
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">
-                            {subtitle}
-                          </div>
-                        </div>
-                        <div
-                          className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                          style={{
-                            backgroundColor: `${accent}18`,
-                            color: accent,
-                            border: `1px solid ${accent}40`,
-                          }}
-                        >
-                          <Icon className="w-4 h-4" />
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/70">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <img
-                            src={getProfileIconUrl(player.iconId, ddragonVersion)}
-                            alt={`Icono de ${player.name}`}
-                            className="w-10 h-10 rounded-xl border border-slate-700 object-cover shrink-0 bg-slate-900"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-sm font-bold text-[#F2EAD8] truncate">
-                              {player.name}
-                            </div>
-                            <div className="text-[11px] text-slate-400 truncate">
-                              #{player.tag} · {player.mostPlayedChamp}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <img
-                            src={getChampionIconUrl(player.mostPlayedChamp, ddragonVersion)}
-                            alt={player.mostPlayedChamp}
-                            onError={(e) => {
-                              e.currentTarget.src = FALLBACK_CHAMPION_IMG;
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {awards.map(
+                    ({ id, title, description, winners, accent, Icon }) => (
+                      <div
+                        key={id}
+                        className="rounded-2xl border border-slate-800/90 hover:border-amber-400/35 bg-[#120F22]/90 p-5 space-y-4 transition shadow-md"
+                      >
+                        <div className="flex items-start gap-3.5">
+                          <div
+                            className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 mt-0.5"
+                            style={{
+                              backgroundColor: `${accent}18`,
+                              color: accent,
+                              border: `1px solid ${accent}45`,
                             }}
-                            className="w-9 h-9 rounded-lg border border-slate-700/80 object-cover bg-slate-900"
-                          />
-                          <span
-                            className="text-sm font-extrabold whitespace-nowrap"
-                            style={{ color: accent }}
                           >
-                            {value}
-                          </span>
+                            <Icon className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <h3 className="font-bold text-base text-[#F5EEDB]">
+                              {title}
+                            </h3>
+                            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                              {description}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="space-y-3 pt-3 border-t border-slate-800/80">
+                          {winners.map((w, wIdx) => (
+                            <div
+                              key={`${w.player.id}-${wIdx}`}
+                              onClick={() => setSelectedPlayerId(w.player.id)}
+                              className="flex items-center justify-between gap-3 rounded-xl p-2 -mx-2 hover:bg-white/[0.03] cursor-pointer transition"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <img
+                                  src={getProfileIconUrl(
+                                    w.player.iconId,
+                                    ddragonVersion
+                                  )}
+                                  alt={w.player.name}
+                                  className="w-11 h-11 rounded-full border border-slate-700 object-cover shrink-0 bg-slate-900"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-bold text-sm text-[#F5EEDB] truncate">
+                                    {w.player.name}
+                                  </div>
+                                  <div
+                                    className="text-xs font-extrabold truncate"
+                                    style={{ color: accent }}
+                                  >
+                                    {w.metric}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 truncate">
+                                    {w.detail}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <img
+                                src={getChampionIconUrl(
+                                  w.champion,
+                                  ddragonVersion
+                                )}
+                                alt={w.champion}
+                                onError={(e) => {
+                                  e.currentTarget.src = FALLBACK_CHAMPION_IMG;
+                                }}
+                                title={w.champion}
+                                className="w-9 h-9 rounded-lg border border-slate-700/80 object-cover shrink-0 bg-slate-900"
+                              />
+                            </div>
+                          ))}
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    )
+                  )}
                 </div>
               )}
             </section>
 
-            <section className="rounded-2xl border border-[#0AC8B9]/25 bg-[#0B1322] p-5 space-y-4">
+            <section className="rounded-2xl border border-cyan-400/20 bg-[#0B1120]/95 p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-[#0AC8B9]" />
-                  <h2 className="font-bold text-base sm:text-lg text-[#F2EAD8]">
-                    Línea temporal de todos los participantes
+                  <Sparkles className="w-5 h-5 text-cyan-300" />
+                  <h2 className="font-bold text-base sm:text-lg text-[#F5EEDB]">
+                    Línea temporal del torneo
                   </h2>
                 </div>
                 <span className="text-xs text-slate-400">
@@ -1032,7 +1647,7 @@ export default function App() {
               </div>
 
               {allTimelineSeries.length === 0 ? (
-                <div className="h-[250px] flex items-center justify-center text-sm text-slate-500">
+                <div className="h-[240px] flex items-center justify-center text-sm text-slate-500">
                   Añade jugadores para ver la línea temporal.
                 </div>
               ) : (
@@ -1095,7 +1710,7 @@ export default function App() {
                                 cy={pt.y}
                                 r="3.5"
                                 fill={player.seriesColor}
-                                stroke="#0B1322"
+                                stroke="#0B1120"
                                 strokeWidth="1.5"
                               />
                             ))}
@@ -1116,7 +1731,7 @@ export default function App() {
                         <img
                           src={getProfileIconUrl(player.iconId, ddragonVersion)}
                           alt={player.name}
-                          className="w-5 h-5 rounded-md object-cover"
+                          className="w-5 h-5 rounded-full object-cover"
                         />
                         <span
                           className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -1133,12 +1748,12 @@ export default function App() {
               )}
             </section>
 
-            <section className="rounded-2xl border border-slate-800/90 bg-[#0B1322] overflow-hidden">
+            <section className="rounded-2xl border border-slate-800/90 bg-[#0B1120]/95 overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <BarChart3 className="w-5 h-5 text-[#C89B3C]" />
-                  <h2 className="font-bold text-base sm:text-lg text-[#F2EAD8]">
-                    Estadísticas por participante
+                  <Shield className="w-5 h-5 text-amber-400" />
+                  <h2 className="font-bold text-base sm:text-lg text-[#F5EEDB]">
+                    Tabla detallada de participantes
                   </h2>
                 </div>
                 <span className="text-xs text-slate-400">
@@ -1148,19 +1763,19 @@ export default function App() {
 
               {enrichedPlayers.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-400">
-                  Aún no hay jugadores para mostrar estadísticas.
+                  Aún no hay jugadores en este torneo.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs sm:text-sm">
-                    <thead className="border-b border-slate-800 text-slate-400 bg-[#060A12]/60">
+                    <thead className="border-b border-slate-800 text-slate-400 bg-[#060A12]/70">
                       <tr>
                         <th className="py-3 px-4">Jugador</th>
-                        <th className="py-3 px-4">Liga actual (Riot)</th>
+                        <th className="py-3 px-4">Liga actual</th>
                         <th className="py-3 px-4">W / L (WR)</th>
                         <th className="py-3 px-4">KDA</th>
                         <th className="py-3 px-4">CS med.</th>
-                        <th className="py-3 px-4">Campeón main</th>
+                        <th className="py-3 px-4">Main</th>
                         <th className="py-3 px-4">Últimas</th>
                       </tr>
                     </thead>
@@ -1171,12 +1786,12 @@ export default function App() {
                           onClick={() => setSelectedPlayerId(p.id)}
                           className="hover:bg-slate-900/70 cursor-pointer transition"
                         >
-                          <td className="py-3 px-4 font-semibold text-[#F2EAD8] whitespace-nowrap">
+                          <td className="py-3 px-4 font-semibold text-[#F5EEDB] whitespace-nowrap">
                             <div className="inline-flex items-center gap-2.5">
                               <img
                                 src={getProfileIconUrl(p.iconId, ddragonVersion)}
                                 alt={p.name}
-                                className="w-8 h-8 rounded-lg border border-slate-700 object-cover shrink-0 bg-slate-900"
+                                className="w-8 h-8 rounded-full border border-slate-700 object-cover shrink-0 bg-slate-900"
                               />
                               <span>
                                 {p.name} #{p.tag}
@@ -1185,7 +1800,7 @@ export default function App() {
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <span
-                              style={{ color: TIER_COLORS[p.currentTier] || '#C89B3C' }}
+                              style={{ color: TIER_COLORS[p.currentTier] || '#F59E0B' }}
                               className="font-semibold"
                             >
                               {p.rankLabel}
@@ -1201,17 +1816,18 @@ export default function App() {
                             {p.avgCs}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2 text-[#0AC8B9] font-medium">
-                              <img
-                                src={getChampionIconUrl(p.mostPlayedChamp, ddragonVersion)}
-                                alt={p.mostPlayedChamp}
-                                onError={(e) => {
-                                  e.currentTarget.src = FALLBACK_CHAMPION_IMG;
-                                }}
-                                className="w-7 h-7 rounded-md border border-slate-700 object-cover shrink-0 bg-slate-900"
-                              />
-                              <span>{p.mostPlayedChamp}</span>
-                            </div>
+                            <img
+                              src={getChampionIconUrl(
+                                p.mostPlayedChamp,
+                                ddragonVersion
+                              )}
+                              alt={p.mostPlayedChamp}
+                              onError={(e) => {
+                                e.currentTarget.src = FALLBACK_CHAMPION_IMG;
+                              }}
+                              title={p.mostPlayedChamp}
+                              className="w-8 h-8 rounded-lg border border-slate-700/80 object-cover bg-slate-900"
+                            />
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <div className="flex items-center gap-1">
@@ -1244,42 +1860,45 @@ export default function App() {
         ) : (
           <>
             <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0B1322] p-4">
+              <div className="rounded-2xl border border-slate-800/90 bg-[#0B1120]/90 p-4">
                 <div className="text-xs text-slate-400 uppercase tracking-wider">
-                  Participantes
+                  Participantes en torneo
                 </div>
-                <div className="mt-1 text-2xl font-extrabold text-[#F2EAD8]">
+                <div className="mt-1 text-2xl font-black text-[#F5EEDB]">
                   {enrichedPlayers.length}
                 </div>
               </div>
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0B1322] p-4">
+              <div className="rounded-2xl border border-slate-800/90 bg-[#0B1120]/90 p-4">
                 <div className="text-xs text-slate-400 uppercase tracking-wider">
-                  Partidas registradas
+                  Partidas en torneo
                 </div>
-                <div className="mt-1 text-2xl font-extrabold text-[#0AC8B9]">
-                  {matches.length}
+                <div className="mt-1 text-2xl font-black text-cyan-300">
+                  {tournamentMatches.length}
                 </div>
               </div>
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0B1322] p-4">
+              <div className="rounded-2xl border border-slate-800/90 bg-[#0B1120]/90 p-4">
                 <div className="text-xs text-slate-400 uppercase tracking-wider">
                   Líder actual
                 </div>
                 <div className="mt-1.5 flex items-center gap-2 min-w-0">
                   {enrichedPlayers[0] && (
                     <img
-                      src={getProfileIconUrl(enrichedPlayers[0].iconId, ddragonVersion)}
+                      src={getProfileIconUrl(
+                        enrichedPlayers[0].iconId,
+                        ddragonVersion
+                      )}
                       alt={enrichedPlayers[0].name}
-                      className="w-7 h-7 rounded-lg border border-[#C89B3C]/40 object-cover shrink-0"
+                      className="w-7 h-7 rounded-full border border-amber-400/50 object-cover shrink-0"
                     />
                   )}
-                  <span className="text-base sm:text-lg font-bold text-[#C89B3C] truncate">
+                  <span className="text-base sm:text-lg font-bold text-amber-300 truncate">
                     {enrichedPlayers[0]
                       ? `${enrichedPlayers[0].name} #${enrichedPlayers[0].tag}`
                       : 'Sin datos'}
                   </span>
                 </div>
               </div>
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0B1322] p-4">
+              <div className="rounded-2xl border border-slate-800/90 bg-[#0B1120]/90 p-4">
                 <div className="text-xs text-slate-400 uppercase tracking-wider">
                   Mayor subida neta
                 </div>
@@ -1297,11 +1916,11 @@ export default function App() {
             </section>
 
             <section className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-              <div className="xl:col-span-7 rounded-2xl border border-[#C89B3C]/25 bg-[#0B1322] overflow-hidden">
+              <div className="xl:col-span-7 rounded-2xl border border-amber-400/25 bg-[#0B1120]/95 overflow-hidden shadow-xl">
                 <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <Trophy className="w-5 h-5 text-[#C89B3C]" />
-                    <h2 className="font-bold text-base sm:text-lg text-[#F2EAD8]">
+                    <Trophy className="w-5 h-5 text-amber-400" />
+                    <h2 className="font-bold text-base sm:text-lg text-[#F5EEDB]">
                       Clasificación en vivo
                     </h2>
                   </div>
@@ -1313,21 +1932,22 @@ export default function App() {
                 {enrichedPlayers.length === 0 ? (
                   <div className="p-10 text-center space-y-3">
                     <p className="text-slate-400 text-sm">
-                      Todavía no hay jugadores verificados en el reto.
+                      Todavía no hay jugadores en{' '}
+                      <strong className="text-slate-200">{activeTournament.name}</strong>.
                     </p>
                     <button
                       type="button"
                       onClick={openAddPlayerModal}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C89B3C] text-[#060A12] text-sm font-semibold"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold"
                     >
                       <Plus className="w-4 h-4" />
-                      Añadir primer jugador
+                      Añadir jugador al torneo
                     </button>
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-800/70">
                     {enrichedPlayers.map((p, index) => {
-                      const tierColor = TIER_COLORS[p.currentTier] || '#C89B3C';
+                      const tierColor = TIER_COLORS[p.currentTier] || '#F59E0B';
                       return (
                         <div
                           key={p.id}
@@ -1338,7 +1958,7 @@ export default function App() {
                             <div
                               className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 ${
                                 index === 0
-                                  ? 'bg-[#C89B3C] text-[#060A12]'
+                                  ? 'bg-amber-400 text-[#050811]'
                                   : index === 1
                                     ? 'bg-slate-300 text-slate-900'
                                     : index === 2
@@ -1352,12 +1972,12 @@ export default function App() {
                             <img
                               src={getProfileIconUrl(p.iconId, ddragonVersion)}
                               alt={p.name}
-                              className="w-11 h-11 rounded-xl border border-slate-700/90 object-cover shrink-0 bg-slate-900"
+                              className="w-11 h-11 rounded-full border border-amber-400/35 object-cover shrink-0 bg-slate-900"
                             />
 
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-bold text-[#F2EAD8] truncate">
+                                <span className="font-bold text-[#F5EEDB] truncate">
                                   {p.name}
                                 </span>
                                 <span className="text-xs text-slate-400">
@@ -1383,12 +2003,15 @@ export default function App() {
 
                           <div className="flex items-center gap-3 shrink-0">
                             <img
-                              src={getChampionIconUrl(p.mostPlayedChamp, ddragonVersion)}
+                              src={getChampionIconUrl(
+                                p.mostPlayedChamp,
+                                ddragonVersion
+                              )}
                               alt={p.mostPlayedChamp}
                               onError={(e) => {
                                 e.currentTarget.src = FALLBACK_CHAMPION_IMG;
                               }}
-                              title={`Campeón main: ${p.mostPlayedChamp}`}
+                              title={p.mostPlayedChamp}
                               className="hidden sm:block w-9 h-9 rounded-lg border border-slate-700/80 object-cover bg-slate-900"
                             />
 
@@ -1396,14 +2019,14 @@ export default function App() {
                               type="button"
                               disabled={syncingPlayerId === p.id}
                               onClick={(e) => handleSyncRiotPlayer(p, e)}
-                              className="px-2.5 py-1.5 rounded-lg border border-[#0AC8B9]/40 bg-[#0AC8B9]/10 hover:bg-[#0AC8B9]/20 text-[#0AC8B9] text-xs font-semibold disabled:opacity-50 transition"
+                              className="px-2.5 py-1.5 rounded-lg border border-cyan-400/35 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-300 text-xs font-semibold disabled:opacity-50 transition"
                               title="Sincronizar con Riot API"
                             >
                               {syncingPlayerId === p.id ? 'Sync...' : 'Sync Riot'}
                             </button>
 
                             <div className="text-right min-w-[74px]">
-                              <div className="font-extrabold text-sm text-[#F2EAD8]">
+                              <div className="font-extrabold text-sm text-[#F5EEDB]">
                                 {p.currentLp} pts
                               </div>
                               <div
@@ -1429,19 +2052,19 @@ export default function App() {
                 )}
               </div>
 
-              <div className="xl:col-span-5 rounded-2xl border border-slate-800/90 bg-[#0B1322] p-5 flex flex-col justify-between">
+              <div className="xl:col-span-5 rounded-2xl border border-slate-800/90 bg-[#0B1120]/95 p-5 flex flex-col justify-between shadow-xl">
                 <div>
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-[#0AC8B9]" />
-                      <h2 className="font-bold text-base text-[#F2EAD8]">
+                      <Sparkles className="w-4 h-4 text-purple-300" />
+                      <h2 className="font-bold text-base text-[#F5EEDB]">
                         Progreso de puntuación
                       </h2>
                     </div>
                     <button
                       type="button"
                       onClick={() => setActiveTab('stats')}
-                      className="text-xs text-[#0AC8B9] hover:underline font-medium"
+                      className="text-xs text-amber-300 hover:underline font-medium"
                     >
                       Ver stats y premios →
                     </button>
@@ -1510,7 +2133,7 @@ export default function App() {
                                   cy={pt.y}
                                   r="3.5"
                                   fill={player.seriesColor}
-                                  stroke="#0B1322"
+                                  stroke="#0B1120"
                                   strokeWidth="1.5"
                                 />
                               ))}
@@ -1541,11 +2164,11 @@ export default function App() {
               </div>
             </section>
 
-            <section className="rounded-2xl border border-slate-800/90 bg-[#0B1322] overflow-hidden">
+            <section className="rounded-2xl border border-slate-800/90 bg-[#0B1120]/95 overflow-hidden shadow-xl">
               <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <History className="w-5 h-5 text-[#0AC8B9]" />
-                  <h2 className="font-bold text-base sm:text-lg text-[#F2EAD8]">
+                  <History className="w-5 h-5 text-cyan-300" />
+                  <h2 className="font-bold text-base sm:text-lg text-[#F5EEDB]">
                     Historial de partidas
                   </h2>
                 </div>
@@ -1553,10 +2176,10 @@ export default function App() {
                 <select
                   value={filterPlayerId}
                   onChange={(e) => setFilterPlayerId(e.target.value)}
-                  className="bg-[#060A12] border border-slate-700 rounded-xl px-3 py-1.5 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-[#C89B3C]"
+                  className="bg-[#060A12] border border-slate-700 rounded-xl px-3 py-1.5 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-amber-400"
                 >
                   <option value="all">Todos los jugadores</option>
-                  {players.map((p) => (
+                  {tournamentPlayers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} #{p.tag}
                     </option>
@@ -1566,13 +2189,19 @@ export default function App() {
 
               {filteredMatches.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-400">
-                  No hay partidas registradas con el filtro actual.
+                  No hay partidas registradas en este torneo con el filtro actual.
                 </div>
               ) : (
                 <div className="divide-y divide-slate-800/70">
                   {filteredMatches.map((m) => {
                     const isWin = m.result === 'WIN' || m.win === true;
                     const delta = Number(m.lp_delta ?? m.lp_change) || 0;
+                    const playerIcon =
+                      m.player &&
+                      (playerIconsMap[m.player.id] ??
+                        m.player.profile_icon_id ??
+                        29);
+
                     return (
                       <div
                         key={m.id}
@@ -1585,7 +2214,8 @@ export default function App() {
                             onError={(e) => {
                               e.currentTarget.src = FALLBACK_CHAMPION_IMG;
                             }}
-                            className="w-10 h-10 rounded-xl border border-slate-700/90 object-cover shrink-0 bg-slate-900"
+                            title={m.champion}
+                            className="w-11 h-11 rounded-xl border border-slate-700/90 object-cover shrink-0 bg-slate-900"
                           />
 
                           <span
@@ -1598,21 +2228,36 @@ export default function App() {
                             {isWin ? 'VICTORIA' : 'DERROTA'}
                           </span>
 
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-[#F2EAD8] truncate">
-                              {m.player ? `${m.player.name} #${m.player.tag}` : 'Jugador'}{' '}
-                              <span className="text-slate-400 font-normal">
-                                con <strong className="text-slate-200">{m.champion}</strong>
-                              </span>
-                            </div>
-                            <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
-                              <span>KDA {formatKda(m.kills, m.deaths, m.assists)}</span>
-                              {m.notes && (
-                                <>
-                                  <span>·</span>
-                                  <span className="truncate max-w-xs">{m.notes}</span>
-                                </>
-                              )}
+                          <div className="flex items-center gap-2 min-w-0">
+                            {m.player && (
+                              <img
+                                src={getProfileIconUrl(
+                                  playerIcon,
+                                  ddragonVersion
+                                )}
+                                alt={m.player.name}
+                                className="w-6 h-6 rounded-full border border-slate-700 object-cover shrink-0 bg-slate-900"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-[#F5EEDB] truncate">
+                                {m.player
+                                  ? `${m.player.name} #${m.player.tag}`
+                                  : 'Jugador'}
+                              </div>
+                              <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                                <span>
+                                  KDA {formatKda(m.kills, m.deaths, m.assists)}
+                                </span>
+                                {m.notes && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="truncate max-w-xs">
+                                      {m.notes}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1644,14 +2289,159 @@ export default function App() {
         )}
       </main>
 
-      {showAddPlayer && (
+      {showCreateTournament && (
         <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[#C89B3C]/35 bg-[#0B1322] p-6 space-y-4">
+          <div className="w-full max-w-md rounded-2xl border border-purple-400/35 bg-[#0B1120] p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-[#0AC8B9]" />
-                <h3 className="text-lg font-bold text-[#F2EAD8]">
-                  Verificar y añadir jugador
+                <KeyRound className="w-5 h-5 text-purple-300" />
+                <h3 className="text-lg font-bold text-[#F5EEDB]">
+                  Crear torneo con código
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateTournament(false)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateTournament} className="space-y-4">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Nombre del torneo
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={tournamentForm.name}
+                  onChange={(e) =>
+                    setTournamentForm({ ...tournamentForm, name: e.target.value })
+                  }
+                  placeholder="Ej. SoloQ Amigos Invierno"
+                  className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Descripción corta (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={tournamentForm.subtitle}
+                  onChange={(e) =>
+                    setTournamentForm({
+                      ...tournamentForm,
+                      subtitle: e.target.value,
+                    })
+                  }
+                  placeholder="Ej. Solo para los del Discord"
+                  className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-400"
+                />
+              </div>
+
+              <div className="rounded-xl border border-amber-400/30 bg-[#060A12] p-3 text-xs text-slate-300">
+                Al crearlo se generará automáticamente un{' '}
+                <strong className="text-amber-300">código único</strong> para que
+                otros puedan entrar a este torneo.
+              </div>
+
+              <div className="pt-1 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateTournament(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-700 text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-500 to-amber-400 text-[#050811] text-sm font-bold"
+                >
+                  Generar y crear
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {pendingTournamentModal && (
+        <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-amber-400/35 bg-[#0B1120] p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="w-5 h-5 text-amber-400" />
+                <h3 className="text-lg font-bold text-[#F5EEDB]">
+                  Entrar a {pendingTournamentModal.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingTournamentModal(null);
+                  setJoinCodeInput('');
+                }}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUnlockTournament} className="space-y-4">
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Introduce el código de acceso del torneo para ver su clasificación,
+                partidas y premios.
+              </p>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Código del torneo
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={joinCodeInput}
+                  onChange={(e) => setJoinCodeInput(e.target.value)}
+                  placeholder="SOLOQ-XXXXXX"
+                  className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm font-mono uppercase text-white focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div className="pt-1 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingTournamentModal(null);
+                    setJoinCodeInput('');
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-700 text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold hover:bg-amber-300"
+                >
+                  Entrar al torneo
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showAddPlayer && (
+        <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-amber-400/35 bg-[#0B1120] p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Crown className="w-5 h-5 text-amber-400" />
+                <h3 className="text-lg font-bold text-[#F5EEDB]">
+                  Añadir a {activeTournament.name}
                 </h3>
               </div>
               <button
@@ -1677,7 +2467,7 @@ export default function App() {
                       setPlayerForm({ ...playerForm, name: e.target.value })
                     }
                     placeholder="Ej. SpinerMonkey"
-                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-[#C89B3C]"
+                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-400"
                   />
                 </div>
                 <div>
@@ -1690,32 +2480,31 @@ export default function App() {
                       setPlayerForm({ ...playerForm, tag: e.target.value })
                     }
                     placeholder="10074"
-                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-[#C89B3C]"
+                    className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-400"
                   />
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#0AC8B9]/35 bg-[#060A12] p-3.5 text-xs flex items-center gap-3.5">
+              <div className="rounded-xl border border-cyan-400/35 bg-[#060A12] p-3.5 text-xs flex items-center gap-3.5">
                 <img
                   src={getProfileIconUrl(verificationIconId, ddragonVersion)}
                   alt="Icono de perfil requerido en LoL"
-                  className="w-14 h-14 rounded-xl border border-[#0AC8B9]/50 object-cover shrink-0 bg-slate-900"
+                  className="w-14 h-14 rounded-full border border-cyan-400/50 object-cover shrink-0 bg-slate-900"
                 />
                 <div className="space-y-1 min-w-0">
-                  <div className="font-semibold text-[#0AC8B9]">
+                  <div className="font-semibold text-cyan-300">
                     Pon este icono de perfil en el cliente del LoL
                   </div>
                   <p className="text-slate-400 leading-relaxed">
                     Equipa esta imagen en tu perfil de League of Legends y pulsa{' '}
-                    <strong className="text-white">Verificar y guardar</strong>. La liga y
-                    partidas se detectarán automáticamente.
+                    <strong className="text-white">Verificar y guardar</strong>.
                   </p>
                   {detectedIconId !== null && (
                     <div className="flex items-center gap-2 pt-1 text-slate-300">
                       <img
                         src={getProfileIconUrl(detectedIconId, ddragonVersion)}
                         alt="Icono detectado en tu cuenta"
-                        className="w-6 h-6 rounded border border-slate-700 object-cover shrink-0"
+                        className="w-6 h-6 rounded-full border border-slate-700 object-cover shrink-0"
                       />
                       <span>Último icono leído en tu cuenta</span>
                     </div>
@@ -1734,7 +2523,7 @@ export default function App() {
                 <button
                   type="submit"
                   disabled={syncing}
-                  className="px-4 py-2 rounded-xl bg-[#C89B3C] text-[#060A12] text-sm font-semibold hover:bg-[#D6AA4B] disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold hover:bg-amber-300 disabled:opacity-50"
                 >
                   {syncing ? 'Verificando...' : 'Verificar y guardar'}
                 </button>
@@ -1746,9 +2535,9 @@ export default function App() {
 
       {showAddMatch && (
         <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[#C89B3C]/35 bg-[#0B1322] p-6 space-y-4">
+          <div className="w-full max-w-md rounded-2xl border border-amber-400/35 bg-[#0B1120] p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#F2EAD8]">Registrar partida</h3>
+              <h3 className="text-lg font-bold text-[#F5EEDB]">Registrar partida</h3>
               <button
                 type="button"
                 onClick={() => setShowAddMatch(false)}
@@ -1768,7 +2557,7 @@ export default function App() {
                   }
                   className="w-full rounded-xl bg-[#060A12] border border-slate-700 px-3 py-2 text-sm text-white"
                 >
-                  {players.map((p) => (
+                  {tournamentPlayers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} #{p.tag}
                     </option>
@@ -1888,7 +2677,7 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-[#C89B3C] text-[#060A12] text-sm font-semibold hover:bg-[#D6AA4B]"
+                  className="px-4 py-2 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold hover:bg-amber-300"
                 >
                   Registrar partida
                 </button>
@@ -1900,20 +2689,20 @@ export default function App() {
 
       {selectedPlayer && (
         <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0B1322] p-6 space-y-4 max-h-[88vh] overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0B1120] p-6 space-y-4 max-h-[88vh] overflow-y-auto">
             <div className="flex justify-between items-center gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <img
                   src={getProfileIconUrl(selectedPlayer.iconId, ddragonVersion)}
                   alt={selectedPlayer.name}
-                  className="w-12 h-12 rounded-xl border border-[#C89B3C]/40 object-cover shrink-0 bg-slate-900"
+                  className="w-12 h-12 rounded-full border border-amber-400/50 object-cover shrink-0 bg-slate-900"
                 />
                 <div className="min-w-0">
-                  <h3 className="text-lg font-bold text-[#F2EAD8] truncate">
+                  <h3 className="text-lg font-bold text-[#F5EEDB] truncate">
                     {selectedPlayer.name} #{selectedPlayer.tag}
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Rango detectado en Riot: <strong>{selectedPlayer.riotRankLabel}</strong>
+                    Rango en Riot: <strong>{selectedPlayer.riotRankLabel}</strong>
                   </p>
                 </div>
               </div>
@@ -1927,9 +2716,26 @@ export default function App() {
               </button>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#060A12] p-3 rounded-xl border border-slate-800">
+              <span className="text-slate-400">Torneo asignado:</span>
+              <select
+                value={getPlayerTournamentId(selectedPlayer.id)}
+                onChange={(e) =>
+                  assignPlayerToTournament(selectedPlayer.id, e.target.value)
+                }
+                className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-purple-200 font-semibold"
+              >
+                {tournaments.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <p className="text-sm text-slate-300">
               Puntuación actual:{' '}
-              <strong className="text-[#0AC8B9]">{selectedPlayer.rankLabel}</strong>
+              <strong className="text-cyan-300">{selectedPlayer.rankLabel}</strong>
             </p>
 
             <div className="grid grid-cols-2 gap-2.5 text-sm">
@@ -1937,7 +2743,9 @@ export default function App() {
                 <div className="text-xs text-slate-400">Balance LP</div>
                 <div
                   className={`font-bold ${
-                    selectedPlayer.lpGained >= 0 ? 'text-[#0AC8B9]' : 'text-rose-400'
+                    selectedPlayer.lpGained >= 0
+                      ? 'text-cyan-300'
+                      : 'text-rose-400'
                   }`}
                 >
                   {selectedPlayer.lpGained >= 0
@@ -1949,21 +2757,21 @@ export default function App() {
 
               <div className="bg-[#060A12] p-3 rounded-xl border border-slate-800">
                 <div className="text-xs text-slate-400">Winrate</div>
-                <div className="font-bold text-[#F2EAD8]">
+                <div className="font-bold text-[#F5EEDB]">
                   {selectedPlayer.winrate}% ({selectedPlayer.games} partidas)
                 </div>
               </div>
 
               <div className="bg-[#060A12] p-3 rounded-xl border border-slate-800">
                 <div className="text-xs text-slate-400">KDA Medio / CS</div>
-                <div className="font-bold text-[#F2EAD8]">
+                <div className="font-bold text-[#F5EEDB]">
                   {selectedPlayer.avgKda} · {selectedPlayer.avgCs} CS
                 </div>
               </div>
 
               <div className="bg-[#060A12] p-3 rounded-xl border border-slate-800">
                 <div className="text-xs text-slate-400">Campeón más jugado</div>
-                <div className="mt-1 flex items-center gap-2 font-bold text-[#F2EAD8]">
+                <div className="mt-1 flex items-center gap-2 font-bold text-[#F5EEDB]">
                   <img
                     src={getChampionIconUrl(
                       selectedPlayer.mostPlayedChamp,
@@ -1973,7 +2781,7 @@ export default function App() {
                     onError={(e) => {
                       e.currentTarget.src = FALLBACK_CHAMPION_IMG;
                     }}
-                    className="w-6 h-6 rounded object-cover"
+                    className="w-7 h-7 rounded-lg object-cover"
                   />
                   <span>{selectedPlayer.mostPlayedChamp}</span>
                 </div>
