@@ -305,7 +305,7 @@ export default function App() {
       pMatches.forEach((m, mIdx) => {
         const delta = Number(m.lp_delta) || 0;
         runningLp = Math.max(0, runningLp + delta);
-        if (m.result === 'WIN') wins += 1;
+        if (m.result === 'WIN' || m.win === true) wins += 1;
         totalKills += Number(m.kills) || 0;
         totalDeaths += Number(m.deaths) || 0;
         totalAssists += Number(m.assists) || 0;
@@ -411,13 +411,15 @@ export default function App() {
       .filter((m) => m.riot_match_id && !existingIds.has(m.riot_match_id))
       .map((m) => {
         const cleanRole = normalizeRole(m.role);
+        const isWin = m.result === 'WIN';
         return {
           player_id: playerRow.id,
           riot_match_id: m.riot_match_id,
           champion: m.champion || 'Desconocido',
           role: cleanRole,
-          result: m.result === 'WIN' ? 'WIN' : 'LOSS',
-          lp_delta: m.result === 'WIN' ? 20 : -18,
+          win: isWin,
+          result: isWin ? 'WIN' : 'LOSS',
+          lp_delta: isWin ? 20 : -18,
           kills: Number(m.kills) || 0,
           deaths: Number(m.deaths) || 0,
           assists: Number(m.assists) || 0,
@@ -547,8 +549,9 @@ export default function App() {
       return;
     }
 
+    const isWin = matchForm.result === 'WIN';
     const rawDelta = Math.abs(Number(matchForm.lp_delta) || 0);
-    const signedDelta = matchForm.result === 'WIN' ? rawDelta : -rawDelta;
+    const signedDelta = isWin ? rawDelta : -rawDelta;
     const selectedP = players.find((p) => p.id === matchForm.player_id);
     const fallbackRole = normalizeRole(selectedP?.role);
 
@@ -557,7 +560,8 @@ export default function App() {
         player_id: matchForm.player_id,
         champion: matchForm.champion.trim() || 'Ahri',
         role: fallbackRole,
-        result: matchForm.result,
+        win: isWin,
+        result: isWin ? 'WIN' : 'LOSS',
         lp_delta: signedDelta,
         kills: Number(matchForm.kills) || 0,
         deaths: Number(matchForm.deaths) || 0,
@@ -1266,7 +1270,7 @@ export default function App() {
               ) : (
                 <div className="divide-y divide-slate-800/70">
                   {filteredMatches.map((m) => {
-                    const isWin = m.result === 'WIN';
+                    const isWin = m.result === 'WIN' || m.win === true;
                     const delta = Number(m.lp_delta) || 0;
                     return (
                       <div
