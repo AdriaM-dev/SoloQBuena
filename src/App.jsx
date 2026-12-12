@@ -78,6 +78,12 @@ const SERIES_PALETTE = [
 ];
 
 const VERIFICATION_ICONS = [28, 29, 0, 1, 2, 7];
+const DEFAULT_DDRAGON_VERSION = '16.24.1';
+
+function getProfileIconUrl(iconId, version = DEFAULT_DDRAGON_VERSION) {
+  const safeId = Number.isFinite(Number(iconId)) ? Number(iconId) : 29;
+  return `https://ddragon.leagueoflegends.com/cdn/${version}/img/profileicon/${safeId}.png`;
+}
 
 function toTotalLp(tier, division, lp = 0) {
   const upperTier = (tier || 'UNRANKED').toUpperCase();
@@ -140,6 +146,7 @@ export default function App() {
   const [syncingPlayerId, setSyncingPlayerId] = useState(null);
   const [activeTab, setActiveTab] = useState('leaderboard');
   const [toast, setToast] = useState(null);
+  const [ddragonVersion, setDdragonVersion] = useState(DEFAULT_DDRAGON_VERSION);
 
   const [showAddPlayer, setShowAddPlayer] = useState(false);
   const [showAddMatch, setShowAddMatch] = useState(false);
@@ -164,6 +171,17 @@ export default function App() {
     assists: 7,
     notes: '',
   });
+
+  useEffect(() => {
+    fetch('https://ddragon.leagueoflegends.com/api/versions.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((versions) => {
+        if (Array.isArray(versions) && versions[0]) {
+          setDdragonVersion(versions[0]);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const showNotice = (type, message) => {
     setToast({ type, message });
@@ -447,7 +465,7 @@ export default function App() {
 
       if (Number(riotData.profileIconId) !== Number(verificationIconId)) {
         throw new Error(
-          `Icono actual en LoL: #${riotData.profileIconId ?? 'N/D'}. Pon el icono #${verificationIconId} y vuelve a comprobar.`
+          'El icono actual en el cliente del LoL no coincide con el icono requerido.'
         );
       }
 
@@ -1351,20 +1369,32 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#0AC8B9]/35 bg-[#060B13] p-3.5 text-xs space-y-1.5">
-                <div className="font-semibold text-[#0AC8B9]">
-                  Icono de perfil requerido en LoL: #{verificationIconId}
-                </div>
-                <p className="text-slate-400 leading-relaxed">
-                  Entra al cliente del LoL, cambia tu icono de invocador al ID{' '}
-                  <strong className="text-white">#{verificationIconId}</strong> y pulsa
-                  verificar. La liga y partidas se detectarán automáticamente con Riot.
-                </p>
-                {detectedIconId !== null && (
-                  <div className="text-slate-300 pt-1">
-                    Último icono detectado por Riot: <strong>#{detectedIconId}</strong>
+              <div className="rounded-xl border border-[#0AC8B9]/35 bg-[#060B13] p-3.5 text-xs flex items-center gap-3.5">
+                <img
+                  src={getProfileIconUrl(verificationIconId, ddragonVersion)}
+                  alt="Icono de perfil requerido en LoL"
+                  className="w-14 h-14 rounded-xl border border-[#0AC8B9]/50 object-cover shrink-0 bg-slate-900"
+                />
+                <div className="space-y-1 min-w-0">
+                  <div className="font-semibold text-[#0AC8B9]">
+                    Pon este icono de perfil en el cliente del LoL
                   </div>
-                )}
+                  <p className="text-slate-400 leading-relaxed">
+                    Equipa esta imagen en tu perfil de League of Legends y pulsa{' '}
+                    <strong className="text-white">Verificar y guardar</strong>. La liga y
+                    partidas se detectarán automáticamente.
+                  </p>
+                  {detectedIconId !== null && (
+                    <div className="flex items-center gap-2 pt-1 text-slate-300">
+                      <img
+                        src={getProfileIconUrl(detectedIconId, ddragonVersion)}
+                        alt="Icono detectado en tu cuenta"
+                        className="w-6 h-6 rounded border border-slate-700 object-cover shrink-0"
+                      />
+                      <span>Último icono leído en tu cuenta</span>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="pt-1 flex justify-end gap-2">
