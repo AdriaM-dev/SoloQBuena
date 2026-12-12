@@ -85,6 +85,13 @@ function getProfileIconUrl(iconId, version = DEFAULT_DDRAGON_VERSION) {
   return `https://ddragon.leagueoflegends.com/cdn/${version}/img/profileicon/${safeId}.png`;
 }
 
+function normalizeRole(role) {
+  if (!role || role === 'INVALID' || role === 'NONE' || role === 'UNKNOWN') {
+    return 'MID';
+  }
+  return String(role).toUpperCase();
+}
+
 function toTotalLp(tier, division, lp = 0) {
   const upperTier = (tier || 'UNRANKED').toUpperCase();
   if (upperTier === 'UNRANKED') return Number(lp) || 0;
@@ -377,7 +384,7 @@ export default function App() {
       }));
   }, [matches, players, filterPlayerId]);
 
-  const fetchRiotAccount = async (gameName, tagLine, count = 5) => {
+  const fetchRiotAccount = async (gameName, tagLine, count = 3) => {
     const res = await fetch('/api/riot-sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -402,18 +409,22 @@ export default function App() {
 
     const newMatches = (riotData.recentMatches || [])
       .filter((m) => m.riot_match_id && !existingIds.has(m.riot_match_id))
-      .map((m) => ({
-        player_id: playerRow.id,
-        riot_match_id: m.riot_match_id,
-        champion: m.champion || 'Desconocido',
-        result: m.result === 'WIN' ? 'WIN' : 'LOSS',
-        lp_delta: m.result === 'WIN' ? 20 : -18,
-        kills: Number(m.kills) || 0,
-        deaths: Number(m.deaths) || 0,
-        assists: Number(m.assists) || 0,
-        notes: `${m.role || 'MID'} · ${m.cs ?? 0} CS · Riot`,
-        created_at: m.created_at || new Date().toISOString(),
-      }));
+      .map((m) => {
+        const cleanRole = normalizeRole(m.role);
+        return {
+          player_id: playerRow.id,
+          riot_match_id: m.riot_match_id,
+          champion: m.champion || 'Desconocido',
+          role: cleanRole,
+          result: m.result === 'WIN' ? 'WIN' : 'LOSS',
+          lp_delta: m.result === 'WIN' ? 20 : -18,
+          kills: Number(m.kills) || 0,
+          deaths: Number(m.deaths) || 0,
+          assists: Number(m.assists) || 0,
+          notes: `${cleanRole} · ${m.cs ?? 0} CS · Riot`,
+          created_at: m.created_at || new Date().toISOString(),
+        };
+      });
 
     if (newMatches.length > 0) {
       const { error: insertError } = await supabase
@@ -422,9 +433,9 @@ export default function App() {
       if (insertError) throw insertError;
     }
 
-    const firstRole = riotData.recentMatches?.[0]?.role;
-    const detectedRole =
-      firstRole && firstRole !== 'INVALID' ? firstRole : playerRow.role || 'MID';
+    const detectedRole = normalizeRole(
+      riotData.recentMatches?.[0]?.role || playerRow.role || 'MID'
+    );
     const topChamp =
       riotData.recentMatches?.[0]?.champion || playerRow.main_champ || 'Lee Sin';
 
@@ -459,7 +470,7 @@ export default function App() {
     try {
       const cleanName = playerForm.name.trim();
       const cleanTag = playerForm.tag.trim();
-      const riotData = await fetchRiotAccount(cleanName, cleanTag, 5);
+      const riotData = await fetchRiotAccount(cleanName, cleanTag, 3);
 
       setDetectedIconId(riotData.profileIconId);
 
@@ -469,9 +480,7 @@ export default function App() {
         );
       }
 
-      const firstRole = riotData.recentMatches?.[0]?.role;
-      const detectedRole =
-        firstRole && firstRole !== 'INVALID' ? firstRole : 'MID';
+      const detectedRole = normalizeRole(riotData.recentMatches?.[0]?.role);
 
       const { data: createdPlayer, error: pError } = await supabase
         .from('players')
@@ -514,7 +523,7 @@ export default function App() {
 
     setSyncingPlayerId(player.id);
     try {
-      const riotData = await fetchRiotAccount(player.name, player.tag, 5);
+      const riotData = await fetchRiotAccount(player.name, player.tag, 3);
       const addedCount = await applyRiotPayload(player, riotData, matches);
       showNotice(
         'success',
@@ -540,11 +549,14 @@ export default function App() {
 
     const rawDelta = Math.abs(Number(matchForm.lp_delta) || 0);
     const signedDelta = matchForm.result === 'WIN' ? rawDelta : -rawDelta;
+    const selectedP = players.find((p) => p.id === matchForm.player_id);
+    const fallbackRole = normalizeRole(selectedP?.role);
 
     const { error } = await supabase.from('matches').insert([
       {
         player_id: matchForm.player_id,
         champion: matchForm.champion.trim() || 'Ahri',
+        role: fallbackRole,
         result: matchForm.result,
         lp_delta: signedDelta,
         kills: Number(matchForm.kills) || 0,
