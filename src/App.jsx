@@ -26,6 +26,7 @@ import {
   LogOut,
   Shield,
   Target,
+  Star,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
