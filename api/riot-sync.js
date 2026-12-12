@@ -40,7 +40,7 @@ export default async function handler(req, res) {
     const accRes = await fetch(accUrl, { headers });
     if (!accRes.ok) {
       if (accRes.status === 404) {
-        return res.status(404).json({ error: `No existe la cuenta ${cleanName}#${cleanTag} en Riot.` });
+        return res.status(404).json({ error: `El jugador ${cleanName}#${cleanTag} no existe en Riot.` });
       }
       if (accRes.status === 429) {
         return res.status(429).json({ error: 'Rate limit de Riot API alcanzado. Espera unos segundos.' });
@@ -52,14 +52,17 @@ export default async function handler(req, res) {
     const account = await accRes.json();
     const puuid = account.puuid;
 
+    const summonerUrl = `https://${platform}.api.riotgames.com/lol/summoner/v4/summoners/by-puuid/${encodeURIComponent(puuid)}`;
     const leagueUrl = `https://${platform}.api.riotgames.com/lol/league/v4/entries/by-puuid/${encodeURIComponent(puuid)}`;
     const idsUrl = `https://${routing}.api.riotgames.com/lol/match/v5/matches/by-puuid/${encodeURIComponent(puuid)}/ids?queue=420&start=0&count=${Math.min(Math.max(Number(count) || 5, 1), 10)}`;
 
-    const [leagueRes, idsRes] = await Promise.all([
+    const [summonerRes, leagueRes, idsRes] = await Promise.all([
+      fetch(summonerUrl, { headers }),
       fetch(leagueUrl, { headers }),
       fetch(idsUrl, { headers }),
     ]);
 
+    const summoner = summonerRes.ok ? await summonerRes.json() : null;
     const entries = leagueRes.ok ? await leagueRes.json() : [];
     const soloQ = Array.isArray(entries)
       ? entries.find((e) => e.queueType === 'RANKED_SOLO_5x5')
@@ -100,6 +103,7 @@ export default async function handler(req, res) {
       puuid,
       gameName: account.gameName,
       tagLine: account.tagLine,
+      profileIconId: summoner?.profileIconId ?? null,
       soloQ: soloQ
         ? {
             tier: soloQ.tier,
