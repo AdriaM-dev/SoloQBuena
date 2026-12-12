@@ -116,10 +116,8 @@ const VERIFICATION_ICONS = [28, 29, 0, 1, 2, 7];
 const DEFAULT_DDRAGON_VERSION = '16.24.1';
 const FALLBACK_CHAMPION_IMG = `https://ddragon.leagueoflegends.com/cdn/${DEFAULT_DDRAGON_VERSION}/img/champion/Ahri.png`;
 
-const TOURNAMENTS_STORAGE_KEY = 'soloq_challenge_tournaments_v3';
-const ACTIVE_TOURNAMENT_STORAGE_KEY = 'soloq_challenge_active_tournament_v3';
-const PLAYER_TOURNAMENT_MAP_KEY = 'soloq_challenge_player_tournament_v3';
-const PLAYER_ICONS_MAP_KEY = 'soloq_challenge_player_icons_v3';
+const ACTIVE_TOURNAMENT_STORAGE_KEY = 'soloq_challenge_active_tournament_v4';
+const PLAYER_ICONS_MAP_KEY = 'soloq_challenge_player_icons_v4';
 
 function generateTournamentCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -271,18 +269,14 @@ function getStreaks(orderedMatches = []) {
 }
 
 export default function App() {
-  const [tournaments, setTournaments] = useState(() =>
-    readJsonStorage(TOURNAMENTS_STORAGE_KEY, [])
-  );
+  const [tournaments, setTournaments] = useState([]);
   const [activeTournamentId, setActiveTournamentId] = useState(() => {
-    const savedId = localStorage.getItem(ACTIVE_TOURNAMENT_STORAGE_KEY);
-    const list = readJsonStorage(TOURNAMENTS_STORAGE_KEY, []);
-    if (savedId && list.some((t) => t.id === savedId)) return savedId;
-    return null;
+    try {
+      return localStorage.getItem(ACTIVE_TOURNAMENT_STORAGE_KEY) || null;
+    } catch {
+      return null;
+    }
   });
-  const [playerTournamentMap, setPlayerTournamentMap] = useState(() =>
-    readJsonStorage(PLAYER_TOURNAMENT_MAP_KEY, {})
-  );
   const [playerIconsMap, setPlayerIconsMap] = useState(() =>
     readJsonStorage(PLAYER_ICONS_MAP_KEY, {})
   );
@@ -318,10 +312,6 @@ export default function App() {
   });
 
   useEffect(() => {
-    writeJsonStorage(TOURNAMENTS_STORAGE_KEY, tournaments);
-  }, [tournaments]);
-
-  useEffect(() => {
     try {
       if (activeTournamentId) {
         localStorage.setItem(ACTIVE_TOURNAMENT_STORAGE_KEY, activeTournamentId);
@@ -332,10 +322,6 @@ export default function App() {
       // Ignorar
     }
   }, [activeTournamentId]);
-
-  useEffect(() => {
-    writeJsonStorage(PLAYER_TOURNAMENT_MAP_KEY, playerTournamentMap);
-  }, [playerTournamentMap]);
 
   useEffect(() => {
     writeJsonStorage(PLAYER_ICONS_MAP_KEY, playerIconsMap);
@@ -369,87 +355,11 @@ export default function App() {
     try {
       await navigator.clipboard.writeText(code);
       setCopiedCode(true);
-      showNotice('success', `Código ${code} copiado.`);
+      showNotice('success', `Clave ${code} copiada.`);
       setTimeout(() => setCopiedCode(false), 2000);
     } catch {
       showNotice('error', 'No se pudo copiar al portapapeles.');
     }
-  };
-
-  const handleCreateTournament = (e) => {
-    e.preventDefault();
-    const cleanName = tournamentForm.name.trim();
-    if (!cleanName) return;
-
-    const code = generateTournamentCode();
-    const newT = {
-      id: `tourney-${Date.now()}`,
-      name: cleanName,
-      subtitle:
-        tournamentForm.subtitle.trim() || 'Torneo privado protegido por clave',
-      code,
-      createdAt: new Date().toISOString(),
-    };
-
-    setTournaments((prev) => [...prev, newT]);
-    setActiveTournamentId(newT.id);
-    setTournamentForm({ name: '', subtitle: '' });
-    setLobbyMode('choose');
-    setHoveredPoint(null);
-    showNotice('success', `Torneo "${newT.name}" creado · Clave: ${code}`);
-  };
-
-  const handleJoinByCode = (e) => {
-    e.preventDefault();
-    const entered = joinCodeInput.trim().toUpperCase();
-    if (!entered) {
-      showNotice('error', 'Introduce la clave de un torneo.');
-      return;
-    }
-
-    const found = tournaments.find(
-      (t) => String(t.code || '').toUpperCase() === entered
-    );
-
-    if (!found) {
-      showNotice(
-        'error',
-        'No existe ningún torneo con esa clave. Crea uno o revisa la clave.'
-      );
-      return;
-    }
-
-    setActiveTournamentId(found.id);
-    setJoinCodeInput('');
-    setLobbyMode('choose');
-    setHoveredPoint(null);
-    showNotice('success', `Has entrado a "${found.name}".`);
-  };
-
-  const handleLeaveTournament = () => {
-    setActiveTournamentId(null);
-    setSelectedPlayerId(null);
-    setHoveredPoint(null);
-    setLobbyMode('choose');
-  };
-
-  const assignPlayerToTournament = (playerId, tournamentId) => {
-    setPlayerTournamentMap((prev) => ({
-      ...prev,
-      [playerId]: tournamentId,
-    }));
-  };
-
-  const savePlayerIcon = (playerId, iconId) => {
-    if (iconId === null || iconId === undefined) return;
-    setPlayerIconsMap((prev) => ({
-      ...prev,
-      [playerId]: Number(iconId),
-    }));
-  };
-
-  const getPlayerTournamentId = (playerId) => {
-    return playerTournamentMap[playerId] || null;
   };
 
   const loadData = async (isBackground = false) => {
@@ -465,20 +375,35 @@ export default function App() {
     else setLoading(true);
 
     try {
-      const [{ data: playersData, error: pError }, { data: matchesData, error: mError }] =
-        await Promise.all([
-          supabase.from('players').select('*').order('created_at', { ascending: true }),
-          supabase.from('matches').select('*').order('created_at', { ascending: false }),
-        ]);
+      const [
+        { data: tournamentsData, error: tError },
+        { data: playersData, error: pError },
+        { data: matchesData, error: mError },
+      ] = await Promise.all([
+        supabase
+          .from('tournaments')
+          .select('*')
+          .order('created_at', { ascending: true }),
+        supabase.from('players').select('*').order('created_at', { ascending: true }),
+        supabase.from('matches').select('*').order('created_at', { ascending: false }),
+      ]);
 
+      if (tError) throw tError;
       if (pError) throw pError;
       if (mError) throw mError;
 
+      const loadedTournaments = tournamentsData || [];
       const loadedPlayers = playersData || [];
       const loadedMatches = matchesData || [];
 
+      setTournaments(loadedTournaments);
       setPlayers(loadedPlayers);
       setMatches(loadedMatches);
+
+      setActiveTournamentId((prevId) => {
+        if (!prevId) return null;
+        return loadedTournaments.some((t) => t.id === prevId) ? prevId : null;
+      });
 
       setPlayerIconsMap((prev) => {
         const next = { ...prev };
@@ -505,6 +430,11 @@ export default function App() {
       .channel('soloq-realtime')
       .on(
         'postgres_changes',
+        { event: '*', schema: 'public', table: 'tournaments' },
+        () => loadData(true)
+      )
+      .on(
+        'postgres_changes',
         { event: '*', schema: 'public', table: 'players' },
         () => loadData(true)
       )
@@ -520,12 +450,123 @@ export default function App() {
     };
   }, []);
 
+  const handleCreateTournament = async (e) => {
+    e.preventDefault();
+    if (!supabase) return;
+    const cleanName = tournamentForm.name.trim();
+    if (!cleanName) return;
+
+    setSyncing(true);
+    try {
+      const code = generateTournamentCode();
+      const newPayload = {
+        id: `tourney-${Date.now()}`,
+        name: cleanName,
+        subtitle:
+          tournamentForm.subtitle.trim() || 'Torneo privado protegido por clave',
+        code,
+      };
+
+      const { data: created, error } = await supabase
+        .from('tournaments')
+        .insert([newPayload])
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      setTournaments((prev) => [...prev, created]);
+      setActiveTournamentId(created.id);
+      setTournamentForm({ name: '', subtitle: '' });
+      setLobbyMode('choose');
+      setHoveredPoint(null);
+      showNotice('success', `Torneo "${created.name}" creado · Clave: ${code}`);
+    } catch (err) {
+      showNotice('error', err.message || 'No se pudo crear el torneo en Supabase.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleJoinByCode = async (e) => {
+    e.preventDefault();
+    if (!supabase) return;
+    const entered = joinCodeInput.trim().toUpperCase();
+    if (!entered) {
+      showNotice('error', 'Introduce la clave de un torneo.');
+      return;
+    }
+
+    setSyncing(true);
+    try {
+      const { data: found, error } = await supabase
+        .from('tournaments')
+        .select('*')
+        .ilike('code', entered)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (!found) {
+        showNotice(
+          'error',
+          'No existe ningún torneo con esa clave. Crea uno o revisa la clave.'
+        );
+        return;
+      }
+
+      setTournaments((prev) =>
+        prev.some((t) => t.id === found.id) ? prev : [...prev, found]
+      );
+      setActiveTournamentId(found.id);
+      setJoinCodeInput('');
+      setLobbyMode('choose');
+      setHoveredPoint(null);
+      showNotice('success', `Has entrado a "${found.name}".`);
+      await loadData(true);
+    } catch (err) {
+      showNotice('error', err.message || 'Error verificando la clave del torneo.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleLeaveTournament = () => {
+    setActiveTournamentId(null);
+    setSelectedPlayerId(null);
+    setHoveredPoint(null);
+    setLobbyMode('choose');
+  };
+
+  const assignPlayerToTournament = async (playerId, tournamentId) => {
+    if (!supabase) return;
+    const { error } = await supabase
+      .from('players')
+      .update({ tournament_id: tournamentId })
+      .eq('id', playerId);
+
+    if (error) {
+      showNotice('error', error.message || 'No se pudo cambiar el torneo del jugador.');
+      return;
+    }
+    setPlayers((prev) =>
+      prev.map((p) => (p.id === playerId ? { ...p, tournament_id: tournamentId } : p))
+    );
+    showNotice('success', 'Torneo del jugador actualizado.');
+  };
+
+  const savePlayerIcon = (playerId, iconId) => {
+    if (iconId === null || iconId === undefined) return;
+    setPlayerIconsMap((prev) => ({
+      ...prev,
+      [playerId]: Number(iconId),
+    }));
+  };
+
   const tournamentPlayers = useMemo(() => {
     if (!activeTournament) return [];
-    return players.filter(
-      (p) => getPlayerTournamentId(p.id) === activeTournament.id
-    );
-  }, [players, playerTournamentMap, activeTournament]);
+    return players.filter((p) => p.tournament_id === activeTournament.id);
+  }, [players, activeTournament]);
 
   const tournamentPlayerIds = useMemo(
     () => new Set(tournamentPlayers.map((p) => p.id)),
@@ -1185,6 +1226,7 @@ export default function App() {
             initial_tier: riotData.soloQ?.tier || 'UNRANKED',
             initial_division: riotData.soloQ?.rank || 'I',
             initial_lp: Number(riotData.soloQ?.leaguePoints) || 0,
+            tournament_id: activeTournament.id,
           },
         ])
         .select()
@@ -1192,7 +1234,6 @@ export default function App() {
 
       if (pError) throw pError;
 
-      assignPlayerToTournament(createdPlayer.id, activeTournament.id);
       if (riotData.profileIconId !== null && riotData.profileIconId !== undefined) {
         savePlayerIcon(createdPlayer.id, riotData.profileIconId);
       }
@@ -1430,6 +1471,14 @@ export default function App() {
     );
   };
 
+  if (loading && !activeTournament) {
+    return (
+      <div className="min-h-screen bg-[#050811] text-[#F5EEDB] flex items-center justify-center p-4">
+        <div className="text-sm text-slate-400">Cargando torneos...</div>
+      </div>
+    );
+  }
+
   if (!activeTournament) {
     return (
       <div className="min-h-screen bg-[#050811] text-[#F5EEDB] flex flex-col justify-between relative overflow-hidden">
@@ -1567,15 +1616,16 @@ export default function App() {
                 </div>
 
                 <div className="rounded-xl border border-amber-400/25 bg-[#060A12] p-3 text-xs text-slate-300">
-                  Se generará una clave automática al crearlo para entrar o
-                  invitar a otros jugadores.
+                  Se guardará en Supabase con una clave única para entrar desde
+                  cualquier navegador o dispositivo.
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-amber-400 text-[#050811] text-sm font-bold hover:brightness-110 transition"
+                  disabled={syncing}
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-amber-400 text-[#050811] text-sm font-bold hover:brightness-110 disabled:opacity-50 transition"
                 >
-                  Crear y generar clave
+                  {syncing ? 'Creando...' : 'Crear y generar clave'}
                 </button>
               </form>
             </div>
@@ -1616,9 +1666,10 @@ export default function App() {
 
                 <button
                   type="submit"
-                  className="w-full py-2.5 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold hover:bg-amber-300 transition"
+                  disabled={syncing}
+                  className="w-full py-2.5 rounded-xl bg-amber-400 text-[#050811] text-sm font-bold hover:bg-amber-300 disabled:opacity-50 transition"
                 >
-                  Entrar al torneo
+                  {syncing ? 'Comprobando...' : 'Entrar al torneo'}
                 </button>
               </form>
             </div>
@@ -2604,7 +2655,7 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#060A12] p-3 rounded-xl border border-slate-800">
               <span className="text-slate-400">Torneo asignado:</span>
               <select
-                value={getPlayerTournamentId(selectedPlayer.id) || ''}
+                value={selectedPlayer.tournament_id || ''}
                 onChange={(e) =>
                   assignPlayerToTournament(selectedPlayer.id, e.target.value)
                 }
