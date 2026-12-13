@@ -812,9 +812,10 @@ export default function App() {
       };
     });
 
+    // Ordenar por LP ganados en el torneo (y desempatar por elo total actual)
     return computed.sort((a, b) => {
-      if (b.currentLp !== a.currentLp) return b.currentLp - a.currentLp;
-      return b.lpGained - a.lpGained;
+      if (b.lpGained !== a.lpGained) return b.lpGained - a.lpGained;
+      return b.currentLp - a.currentLp;
     });
   }, [tournamentPlayers, tournamentMatches, playerIconsMap]);
 
@@ -975,7 +976,7 @@ export default function App() {
       });
     }
 
-    const bestClimb = [...enrichedPlayers].sort((a, b) => b.lpGained - a.lpGained)[0];
+    const bestClimb = enrichedPlayers[0];
     if (bestClimb) {
       list.push({
         id: 'climb',
@@ -2192,7 +2193,9 @@ export default function App() {
                         <span className="font-medium">
                           {player.name} #{player.tag}
                         </span>
-                        <span className="text-slate-400">({player.currentLp} pts)</span>
+                        <span className="text-slate-400">
+                          ({player.lpGained >= 0 ? `+${player.lpGained}` : player.lpGained} LP)
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -2209,7 +2212,7 @@ export default function App() {
                   </h2>
                 </div>
                 <span className="text-xs text-slate-400">
-                  Pulsa una fila para ver su historial y ficha
+                  Ordenado por LP ganados · Pulsa una fila para ver su historial
                 </span>
               </div>
 
@@ -2223,6 +2226,7 @@ export default function App() {
                     <thead className="border-b border-slate-800 text-slate-400 bg-[#060A12]/70">
                       <tr>
                         <th className="py-3 px-4">Jugador</th>
+                        <th className="py-3 px-4">LP Ganados</th>
                         <th className="py-3 px-4">Liga actual</th>
                         <th className="py-3 px-4">W / L (WR)</th>
                         <th className="py-3 px-4">KDA</th>
@@ -2256,6 +2260,17 @@ export default function App() {
                                   </span>
                                 )}
                               </div>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap font-extrabold">
+                              <span
+                                className={
+                                  p.lpGained >= 0
+                                    ? 'text-emerald-400'
+                                    : 'text-rose-400'
+                                }
+                              >
+                                {p.lpGained >= 0 ? `+${p.lpGained}` : p.lpGained} LP
+                              </span>
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
                               <span
@@ -2338,7 +2353,7 @@ export default function App() {
               </div>
               <div className="rounded-2xl border border-slate-800/90 bg-[#0B1120]/90 p-4">
                 <div className="text-xs text-slate-400 uppercase tracking-wider">
-                  Líder actual
+                  Líder (LP ganados)
                 </div>
                 <div className="mt-1.5 flex items-center gap-2 min-w-0">
                   {enrichedPlayers[0] && (
@@ -2363,13 +2378,10 @@ export default function App() {
                   Mayor subida neta
                 </div>
                 <div className="mt-1 text-lg font-bold text-emerald-400 truncate">
-                  {enrichedPlayers.length > 0
-                    ? (() => {
-                        const best = [...enrichedPlayers].sort(
-                          (a, b) => b.lpGained - a.lpGained
-                        )[0];
-                        return `${best.name} (${best.lpGained >= 0 ? '+' : ''}${best.lpGained} LP)`;
-                      })()
+                  {enrichedPlayers[0]
+                    ? `${enrichedPlayers[0].name} (${
+                        enrichedPlayers[0].lpGained >= 0 ? '+' : ''
+                      }${enrichedPlayers[0].lpGained} LP)`
                     : 'Sin datos'}
                 </div>
               </div>
@@ -2381,7 +2393,7 @@ export default function App() {
                   <div className="flex items-center gap-2">
                     <Trophy className="w-5 h-5 text-amber-400" />
                     <h2 className="font-bold text-base sm:text-lg text-[#F5EEDB]">
-                      Clasificación en vivo
+                      Clasificación por LP ganados
                     </h2>
                   </div>
                   <span className="text-xs text-slate-400">
@@ -2493,12 +2505,9 @@ export default function App() {
                               {syncingPlayerId === p.id ? 'Sync...' : 'Sync Riot'}
                             </button>
 
-                            <div className="text-right min-w-[74px]">
-                              <div className="font-extrabold text-sm text-[#F5EEDB]">
-                                {p.currentLp} pts
-                              </div>
+                            <div className="text-right min-w-[78px]">
                               <div
-                                className={`text-xs font-semibold flex items-center justify-end gap-0.5 ${
+                                className={`font-extrabold text-sm flex items-center justify-end gap-1 ${
                                   p.lpGained >= 0 ? 'text-emerald-400' : 'text-rose-400'
                                 }`}
                               >
@@ -2510,6 +2519,9 @@ export default function App() {
                                 <span>
                                   {p.lpGained >= 0 ? `+${p.lpGained}` : p.lpGained} LP
                                 </span>
+                              </div>
+                              <div className="text-xs font-semibold text-slate-400">
+                                {p.currentLp} pts
                               </div>
                             </div>
                           </div>
@@ -2564,7 +2576,9 @@ export default function App() {
                         className="w-2.5 h-2.5 rounded-full"
                         style={{ backgroundColor: player.seriesColor }}
                       />
-                      <span>{player.name}</span>
+                      <span>
+                        {player.name} ({player.lpGained >= 0 ? `+${player.lpGained}` : player.lpGained})
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -2782,7 +2796,7 @@ export default function App() {
                             {p.name} #{p.tag}
                           </div>
                           <div className="text-xs text-slate-400 truncate">
-                            {p.rankLabel} · {p.games} partidas
+                            {p.lpGained >= 0 ? `+${p.lpGained}` : p.lpGained} LP · {p.games} partidas
                           </div>
                         </div>
                       </div>
